@@ -34,7 +34,7 @@ export class TotalCost {
     quantity: number;
 
     @Prop({ required: true })
-    totalCost: number;
+    totalPrice: number;
 
     @Prop({
         type: [TotalCostItemSchema],

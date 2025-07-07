@@ -13,6 +13,7 @@ import { IHouseCostItemDto } from '../house-cost.interface';
 import { IItemCost } from 'src/modules/item-cost/item-cost.interface';
 import { ItemCost } from 'src/modules/item-cost/item-cost.model';
 import { TotalCost } from 'src/modules/total-cost/total-cost.model';
+import { ITotalCost } from 'src/modules/total-cost/total-cost.interface';
 
 @Injectable()
 export class HouseCostService {
@@ -64,7 +65,7 @@ export class HouseCostService {
                 sharedBy: Types.ObjectId[];
             }[] = [];
 
-            const totalCostDocs: any[] = [];
+            const totalCostDocs: ITotalCost[] = [];
             const totalCostIds: Types.ObjectId[] = [];
 
             for (const item of body.items) {
@@ -84,20 +85,25 @@ export class HouseCostService {
 
                 const totalCostItems: { itemId: Types.ObjectId, sharedBy: Types.ObjectId }[] = [];
 
+                // TotalCost doc
+                const totalCostId = new Types.ObjectId();
+                totalCostIds.push(totalCostId);
+
                 sharedBy.forEach((userId: string, index: number) => {
                     const _id = new Types.ObjectId();
-                    const userTotalCost = centsDistribution[index] / 100;
-                    const userPrice = parseFloat((userTotalCost / quantity).toFixed(2)); // Price per unit (average)
+                    const userTotalPrice = centsDistribution[index] / 100;
+                    const userPrice = parseFloat((userTotalPrice / quantity).toFixed(2)); // Price per unit (average)
 
                     itemCostDocs.push({
                         _id,
                         name,
                         price: userPrice,
                         quantity,
-                        totalCost: userTotalCost,
+                        totalPrice: userTotalPrice,
                         user: new Types.ObjectId(userId),
                         house: new Types.ObjectId(user.house),
                         singleCost: null,
+                        totalCost: totalCostId,
                         houseCost: newHouseCostId,
                     });
 
@@ -106,7 +112,7 @@ export class HouseCostService {
                     totalCostItems.push({
                         itemId: _id,
                         sharedBy: new Types.ObjectId(userId)
-                      });
+                    });
                 });
 
                 // HouseCost.items entry
@@ -115,16 +121,12 @@ export class HouseCostService {
                     sharedBy: sharedByObjectIds,
                 });
 
-                // TotalCost doc
-                const totalCostId = new Types.ObjectId();
-                totalCostIds.push(totalCostId);
-
                 totalCostDocs.push({
                     _id: totalCostId,
                     name,
                     price,
                     quantity,
-                    totalCost: parseFloat((price * quantity).toFixed(2)),
+                    totalPrice: parseFloat((price * quantity).toFixed(2)),
                     house: new Types.ObjectId(user.house),
                     houseCost: newHouseCostId,
                     item: totalCostItems

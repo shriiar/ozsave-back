@@ -1,17 +1,19 @@
-import { Types } from "mongoose";
+import { Types } from 'mongoose';
 
-export interface ITotalItemCost {
-    itemIds: Types.ObjectId[];
-    sharedBy: Types.ObjectId[];
+export interface ITotalCostItem {
+  itemId: Types.ObjectId | string;
+  sharedBy: Types.ObjectId | string;
 }
 
-export interface IHouseCost {
-    _id?: string | Types.ObjectId;
-    storeName: string;
-    date?: Date;
-    item: ITotalItemCost;
-    files?: File[];
-    notes?: string | null;
-    createdAt?: Date;
-    updatedAt?: Date;
+export interface ITotalCost {
+  _id: Types.ObjectId | string;
+  name: string;
+  price: number;
+  quantity: number;
+  totalPrice: number;
+  item: ITotalCostItem[];
+  houseCost: Types.ObjectId | string | null;
+  house: Types.ObjectId | string;
+  createdAt?: Date;
+  updatedAt?: Date;
 }

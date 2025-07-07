@@ -5,8 +5,9 @@ export interface IItemCost {
     name: string;
     price: number;
     quantity: number;
-    totalCost: number;
+    totalPrice: number;
     singleCost?: Types.ObjectId | null;
+    totalCost?: Types.ObjectId | null;
     houseCost?: Types.ObjectId | null;
     user: Types.ObjectId;
     house: Types.ObjectId;

@@ -8,6 +8,7 @@ import { House } from 'src/modules/house/house.model';
 import { ItemCost } from 'src/modules/item-cost/item-cost.model';
 import { HouseCost } from 'src/modules/house-cost/house-cost.model';
 import { TotalCost } from '../total-cost.model';
+import { IItemCost } from 'src/modules/item-cost/item-cost.interface';
 
 @Injectable()
 export class TotalCostService {
@@ -84,15 +85,13 @@ export class TotalCostService {
                 centsDistributionMap[userId] = userCents;
             }
 
-            const itemCostDocs = [];
+            const itemCostDocs: IItemCost[] = [];
             const newItemsToPush = [];
 
             console.log('currentUsers:', currentUsers);
             console.log('existingSharedBy:', existingSharedBy);
             console.log('Removed Users:', removedUsers);
             console.log('Added Users:', addedUsers);
-
-            // return;
 
             // Handle removed users
             // We are deleting itemCosts and pulling from totalCost.item using bulk operations
@@ -138,18 +137,19 @@ export class TotalCostService {
 
                     // Get cents from map
                     const userCents = centsDistributionMap[userId];
-                    const userTotalCost = userCents / 100;
-                    const userPrice = parseFloat((userTotalCost / updateDto.quantity).toFixed(2));
+                    const userTotalPrice = userCents / 100;
+                    const userPrice = parseFloat((userTotalPrice / updateDto.quantity).toFixed(2));
 
                     itemCostDocs.push({
                         _id: newItemId,
                         name: updateDto.name,
                         price: userPrice,
                         quantity: updateDto.quantity,
-                        totalCost: userTotalCost,
+                        totalPrice: userTotalPrice,
                         user: new Types.ObjectId(userId),
                         house: new Types.ObjectId(user.house),
                         singleCost: null,
+                        totalCost: new Types.ObjectId(totalCostId),
                         houseCost: totalCost.houseCost,
                     });
 
@@ -187,16 +187,15 @@ export class TotalCostService {
 
                 // ⛔ Skip if in removed set
                 if (removedSet.has(key)) {
-                    console.log(`Skipping removed user: ${key}`);
                     continue;
                 }
 
                 // Get cents from map
                 const userCents = centsDistributionMap[sharedByStr];
-                const userTotalCost = userCents / 100;
-                const userPrice = parseFloat((userTotalCost / updateDto.quantity).toFixed(2));
+                const userTotalPrice = userCents / 100;
+                const userPrice = parseFloat((userTotalPrice / updateDto.quantity).toFixed(2));
 
-                console.log(`Updating: ${sharedByStr}`, userTotalCost, userPrice);
+                console.log(`Updating: ${sharedByStr}`, userTotalPrice, userPrice);
 
                 bulkOps.push({
                     updateOne: {
@@ -209,7 +208,7 @@ export class TotalCostService {
                                 name: updateDto.name,
                                 price: userPrice,
                                 quantity: updateDto.quantity,
-                                totalCost: userTotalCost,
+                                totalPrice: userTotalPrice,
                             }
                         }
                     }
@@ -227,7 +226,7 @@ export class TotalCostService {
                         name: updateDto.name,
                         price: updateDto.price,
                         quantity: updateDto.quantity,
-                        totalCost: parseFloat((updateDto.price * updateDto.quantity).toFixed(2)),
+                        totalPrice: parseFloat((updateDto.price * updateDto.quantity).toFixed(2)),
                     }
                 },
                 { session }

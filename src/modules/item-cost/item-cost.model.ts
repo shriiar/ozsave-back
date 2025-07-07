@@ -16,7 +16,7 @@ export class ItemCost {
     quantity: number;
 
     @Prop({ required: true })
-    totalCost: number;
+    totalPrice: number;
 
     @Prop({
         type: mongoose.Schema.Types.ObjectId,
@@ -25,6 +25,15 @@ export class ItemCost {
         default: null,
     })
     singleCost: mongoose.Types.ObjectId;
+
+    // totalPrice
+    @Prop({
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'TotalCost',
+        required: false,
+        default: null,
+    })
+    totalCost: mongoose.Types.ObjectId;
 
     @Prop({
         type: mongoose.Schema.Types.ObjectId,

@@ -72,7 +72,7 @@ export class SingleCostService {
                 name: item.name,
                 price: item.price,
                 quantity: item.quantity,
-                totalCost: parseFloat((item.price * item.quantity).toFixed(2)),
+                totalPrice: parseFloat((item.price * item.quantity).toFixed(2)),
                 singleCost: newSingleCostId,
                 user: new Types.ObjectId(user._id),
                 house: new Types.ObjectId(user.house),
