@@ -1,24 +1,23 @@
 import { Prop, Schema, SchemaFactory } from "@nestjs/mongoose";
 import mongoose from "mongoose";
 
-@Schema({ timestamps: false, _id: false, autoIndex: true })
-export class ItemCosts {
+@Schema({ timestamps: false, _id: false })
+export class TotalCostItem {
     @Prop({
-        type: [mongoose.Schema.Types.ObjectId],
+        type: mongoose.Schema.Types.ObjectId,
         ref: 'ItemCost',
         required: true
     })
-    itemIds: mongoose.Types.ObjectId[];
+    itemId: mongoose.Types.ObjectId;
 
     @Prop({
-        type: [mongoose.Schema.Types.ObjectId],
+        type: mongoose.Schema.Types.ObjectId,
         ref: 'User',
         required: true
     })
-    sharedBy: mongoose.Types.ObjectId[];
+    sharedBy: mongoose.Types.ObjectId;
 }
-const ItemCostSchema = SchemaFactory.createForClass(ItemCosts);
-
+export const TotalCostItemSchema = SchemaFactory.createForClass(TotalCostItem);
 
 @Schema({ timestamps: true, autoIndex: true })
 export class TotalCost {
@@ -37,8 +36,11 @@ export class TotalCost {
     @Prop({ required: true })
     totalCost: number;
 
-    @Prop({ type: ItemCostSchema, required: true })
-    item: ItemCosts;
+    @Prop({
+        type: [TotalCostItemSchema],
+        required: true
+    })
+    item: TotalCostItem[];
 
     @Prop({
         type: mongoose.Schema.Types.ObjectId,

@@ -82,6 +82,8 @@ export class HouseCostService {
                     index < remainder ? basePerPerson + 1 : basePerPerson
                 );
 
+                const totalCostItems: { itemId: Types.ObjectId, sharedBy: Types.ObjectId }[] = [];
+
                 sharedBy.forEach((userId: string, index: number) => {
                     const _id = new Types.ObjectId();
                     const userTotalCost = centsDistribution[index] / 100;
@@ -100,6 +102,11 @@ export class HouseCostService {
                     });
 
                     itemIds.push(_id);
+
+                    totalCostItems.push({
+                        itemId: _id,
+                        sharedBy: new Types.ObjectId(userId)
+                      });
                 });
 
                 // HouseCost.items entry
@@ -120,10 +127,7 @@ export class HouseCostService {
                     totalCost: parseFloat((price * quantity).toFixed(2)),
                     house: new Types.ObjectId(user.house),
                     houseCost: newHouseCostId,
-                    item: {
-                        itemIds,
-                        sharedBy: sharedByObjectIds,
-                    }
+                    item: totalCostItems
                 });
             }
 

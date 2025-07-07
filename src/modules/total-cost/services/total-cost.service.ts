@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { EditTotalCostDto } from '../total-cost.validation';
 import mongoose, { Model, Types } from 'mongoose';
 import { IUser } from 'src/modules/users/user/users.interface';
@@ -22,37 +22,224 @@ export class TotalCostService {
     ) { }
 
     // edit house cost
-    async editTotalCost(body: EditTotalCostDto, costId: string | Types.ObjectId, user: IUser) {
-        console.log(body, costId, user);
+    async editTotalCost(totalCostId: string, updateDto: EditTotalCostDto, user: IUser) {
 
         const session = await this.connection.startSession();
+        session.startTransaction();
 
         try {
-            session.startTransaction();
 
-            const [res] = await this.houseModel.aggregate([
+            // Validate all users involved (current + sharedBy in update)
+            const [validateUsers] = await this.houseModel.aggregate([
                 {
                     $match: {
                         _id: new Types.ObjectId(user.house),
                         members: {
                             $all: [
                                 new Types.ObjectId(user._id),
-                                ...body.sharedBy.map(id => new Types.ObjectId(id))
+                                ...updateDto.sharedBy.map(id => new Types.ObjectId(id))
                             ]
                         }
                     }
-                },
-                
+                }
             ]);
+            if (!validateUsers) throw new Error("Invalid request");
 
-            console.log(res);
-            if (!res) throw new Error("Invalid request");
+            // Load the existing TotalCost document
+            const totalCost = await this.totalCostModel.findById(totalCostId).session(session);
+            if (!totalCost) throw new NotFoundException(`Invalid request`);
 
+            // Extract shared user info
+            const currentUsers = totalCost.item.map(entry => ({
+                itemId: entry.itemId.toString(),
+                sharedBy: entry.sharedBy.toString(),
+            }));
+            const updatedUsers = updateDto.sharedBy.map(id => id.toString());
+
+            // Determine which users were removed and which were added
+            // Removed users
+            const removedUsers = currentUsers.filter(u => !updatedUsers.includes(u.sharedBy));
+            const removedSet = new Set(
+                removedUsers.map(u => `${u.itemId}_${u.sharedBy}`)
+            );
+
+            // Added users
+            const existingSharedBy = currentUsers.map(u => u.sharedBy);
+            const addedUsers = updatedUsers.filter(u => !existingSharedBy.includes(u));
+
+            // Calculate the distribution of cents
+            const totalPriceCents = Math.round(updateDto.price * updateDto.quantity * 100);
+            const basePerPerson = Math.floor(totalPriceCents / updateDto.sharedBy.length);
+            const remainder = totalPriceCents % updateDto.sharedBy.length;
+
+            const centsDistributionMap = {};
+
+            let extraCount = 0;
+            for (const userId of updateDto.sharedBy) {
+                let userCents = basePerPerson;
+                if (extraCount < remainder) {
+                    userCents += 1;
+                    extraCount++;
+                }
+                centsDistributionMap[userId] = userCents;
+            }
+
+            const itemCostDocs = [];
+            const newItemsToPush = [];
+
+            console.log('currentUsers:', currentUsers);
+            console.log('existingSharedBy:', existingSharedBy);
+            console.log('Removed Users:', removedUsers);
+            console.log('Added Users:', addedUsers);
+
+            // return;
+
+            // Handle removed users
+            // We are deleting itemCosts and pulling from totalCost.item using bulk operations
+            // Note that we are not updating totalcopst.price, quantity, or totalCost here
+            // We will handle that later
+            if (removedUsers.length > 0) {
+
+                const deleteOps = removedUsers.map(user => ({
+                    deleteOne: {
+                        filter: {
+                            _id: new Types.ObjectId(user.itemId),
+                            user: new Types.ObjectId(user.sharedBy),
+                        }
+                    }
+                }));
+
+                await this.itemCostModel.bulkWrite(deleteOps, { session });
+
+                const pulls = removedUsers.map(user => ({
+                    itemId: new Types.ObjectId(user.itemId),
+                    sharedBy: new Types.ObjectId(user.sharedBy),
+                }));
+
+                await this.totalCostModel.updateOne(
+                    { _id: new Types.ObjectId(totalCostId) },
+                    {
+                        $pull: {
+                            item: { $or: pulls },
+                        }
+                    },
+                    { session }
+                );
+            }
+
+            // Handle added users
+            // We are creating new itemCosts and pushing to totalCost.item using bulk operations
+            // Note that we are not updating totalcopst.price, quantity, or totalCost here
+            // We will handle that later
+            if (addedUsers.length > 0) {
+
+                for (const userId of addedUsers) {
+                    const newItemId = new Types.ObjectId();
+
+                    // Get cents from map
+                    const userCents = centsDistributionMap[userId];
+                    const userTotalCost = userCents / 100;
+                    const userPrice = parseFloat((userTotalCost / updateDto.quantity).toFixed(2));
+
+                    itemCostDocs.push({
+                        _id: newItemId,
+                        name: updateDto.name,
+                        price: userPrice,
+                        quantity: updateDto.quantity,
+                        totalCost: userTotalCost,
+                        user: new Types.ObjectId(userId),
+                        house: new Types.ObjectId(user.house),
+                        singleCost: null,
+                        houseCost: totalCost.houseCost,
+                    });
+
+                    newItemsToPush.push({
+                        itemId: newItemId,
+                        sharedBy: new Types.ObjectId(userId),
+                    });
+                }
+
+                // Insert new itemCosts
+                await this.itemCostModel.insertMany(itemCostDocs, { session });
+
+                // Push new items to totalCost.item
+                await this.totalCostModel.updateOne(
+                    { _id: new Types.ObjectId(totalCostId) },
+                    {
+                        $push: {
+                            item: { $each: newItemsToPush },
+                        },
+                    },
+                    { session }
+                );
+            }
+
+            // If only price/quantity changed (no added/removed users), reset itemCosts
+            // We will update the itemCosts with the new price and quantity using bulk operations
+            // Only update itemCosts
+            // Note that we are not updating totalcopst.price, quantity, or totalCost here
+            // We will handle that later
+            const bulkOps = [];
+            for (const item of totalCost.item) {
+                const itemIdStr = item.itemId.toString();
+                const sharedByStr = item.sharedBy.toString();
+                const key = `${itemIdStr}_${sharedByStr}`;
+
+                // ⛔ Skip if in removed set
+                if (removedSet.has(key)) {
+                    console.log(`Skipping removed user: ${key}`);
+                    continue;
+                }
+
+                // Get cents from map
+                const userCents = centsDistributionMap[sharedByStr];
+                const userTotalCost = userCents / 100;
+                const userPrice = parseFloat((userTotalCost / updateDto.quantity).toFixed(2));
+
+                console.log(`Updating: ${sharedByStr}`, userTotalCost, userPrice);
+
+                bulkOps.push({
+                    updateOne: {
+                        filter: {
+                            _id: new Types.ObjectId(item.itemId),
+                            user: new Types.ObjectId(sharedByStr),
+                        },
+                        update: {
+                            $set: {
+                                name: updateDto.name,
+                                price: userPrice,
+                                quantity: updateDto.quantity,
+                                totalCost: userTotalCost,
+                            }
+                        }
+                    }
+                });
+            }
+
+            // Execute bulk update for ItemCost
+            await this.itemCostModel.bulkWrite(bulkOps, { session });
+
+            // Update TotalCost document
+            await this.totalCostModel.updateOne(
+                { _id: new Types.ObjectId(totalCostId) },
+                {
+                    $set: {
+                        name: updateDto.name,
+                        price: updateDto.price,
+                        quantity: updateDto.quantity,
+                        totalCost: parseFloat((updateDto.price * updateDto.quantity).toFixed(2)),
+                    }
+                },
+                { session }
+            );
+
+            // Commit transaction
             await session.commitTransaction();
+
         }
-        catch (error) {
+        catch (err) {
             await session.abortTransaction();
-            throw error;
+            throw new BadRequestException(err.message);
         }
         finally {
             session.endSession();

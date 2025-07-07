@@ -73,4 +73,13 @@ export class AdminController {
     ) {
         return await this.adminService.handoverControl(userId, user);
     }
+
+    // get drop collection
+    @Post('drop-collection')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.admin)
+    @ResponseMessage("Collection dropped successfully")
+    async dropCollection() {
+        return await this.adminService.dropCollections();
+    }
 }

@@ -31,6 +31,6 @@ export class TotalCostController {
         @Param('costId', ValidateMongoId) costId: string,
         @CurrentUser() user: IUser
     ) {
-        return await this.totalCostService.editTotalCost(body, costId, user);
+        return await this.totalCostService.editTotalCost(costId, body, user);
     }
 }

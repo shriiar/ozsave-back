@@ -5,6 +5,8 @@ export const COLLECTIONS = {
 	houses: 'houses',
 	houseCosts: 'housecosts',
 	singleCosts: 'singlecosts',
+	itemCosts: 'itemcosts',
+	totalCosts: 'totalcosts',
 }
 
 export const REFERENCE = {

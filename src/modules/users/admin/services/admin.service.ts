@@ -5,6 +5,7 @@ import { House } from 'src/modules/house/house.model';
 import { User } from '../../user/users.model';
 import { IUser } from '../../user/users.interface';
 import { COLLECTIONS } from 'src/common/config/consts';
+import envConfig from 'src/common/config/envConfig';
 
 @Injectable()
 export class AdminService {
@@ -302,6 +303,39 @@ export class AdminService {
             // Rollback the transaction in case of error
             await session.abortTransaction();
             throw error;
+        }
+    }
+
+    // drop collection
+    async dropCollections() {
+
+        const collectionsToDrop = [
+            COLLECTIONS.houseCosts,
+            COLLECTIONS.totalCosts,
+            COLLECTIONS.itemCosts,
+        ];
+
+        const { MongoClient } = require('mongodb');
+        const uri = envConfig().DATABASE_HOST;
+        const client = new MongoClient(uri);
+
+        try {
+            await client.connect();
+            const database = client.db(envConfig().DATABASE_NAME); // Replace with your database name
+            const collections = await database.listCollections().toArray();
+
+            for (const colName of collectionsToDrop) {
+                const exists = collections.some(c => c.name === colName);
+                if (exists) {
+                    console.log(`🚨 Dropping collection: ${colName}`);
+                    await database.dropCollection(colName);
+                } else {
+                    console.log(`✅ Collection does not exist: ${colName}`);
+                }
+            }
+
+        } finally {
+            await client.close();
         }
     }
 }
