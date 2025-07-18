@@ -40,19 +40,19 @@ class SingleCostItemDto {
     @IsString({ message: 'Item name must be a string' })
     @IsNotEmpty({ message: 'Item name is required' })
     name: string;
-  
+
     @ApiProperty({ example: 2.5 })
     @IsNumber({}, { message: 'Item price must be a number' })
     @Min(0.01, { message: 'Item price must be greater than 0' })
     @IsNotEmpty({ message: 'Item price is required' })
     price: number;
-  
+
     @ApiProperty({ example: 2 })
     @IsNumber({}, { message: 'Item quantity must be a number' })
     @Min(1, { message: 'Item quantity must be at least 1' })
     @IsNotEmpty({ message: 'Item quantity is required' })
     quantity: number;
-  }
+}
 
 export class AddSingleCostDto {
     @ApiProperty({ example: 'Coles' })

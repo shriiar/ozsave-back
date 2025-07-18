@@ -12,4 +12,9 @@ export const COLLECTIONS = {
 export const REFERENCE = {
 	user: 'user',
 	houseInvitations: 'houseInvitations',
+	house: 'house',
+	houseCost: 'houseCost',
+	singleCost: 'singleCost',
+	itemCost: 'itemCost',
+	totalCost: 'totalCost',
 }
