@@ -310,6 +310,7 @@ export class AdminService {
     async dropCollections() {
 
         const collectionsToDrop = [
+            COLLECTIONS.singleCosts,
             COLLECTIONS.houseCosts,
             COLLECTIONS.totalCosts,
             COLLECTIONS.itemCosts,

@@ -1,4 +1,4 @@
-import { Body, Controller, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Param, Post, UseGuards } from '@nestjs/common';
 import { SingleCostService } from './services/single-cost.service';
 import { ApiBearerAuth, ApiBody, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
@@ -9,6 +9,7 @@ import { IUser } from 'src/modules/users/user/users.interface';
 import { RolesGuard } from 'src/guards/roles.guard';
 import { Roles } from 'src/common/decorators/roles.decorator';
 import { USER_ROLE } from '../users/user/users.constant';
+import { ValidateMongoId } from 'src/common/exception-filters/mongodbId.filters';
 
 @ApiTags('SIngle Cost')
 @ApiBearerAuth()
@@ -30,6 +31,17 @@ export class SingleCostController {
         @CurrentUser() user: IUser
     ) {
         return await this.singleCostService.addSingleCost(body, user);
+    }
+
+    @Delete('delete/:id')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage("Single cost deleted successfully")
+    async deleteSingleCost(
+        @CurrentUser() user: IUser,
+        @Param('id', ValidateMongoId) id: string
+    ) {
+        return await this.singleCostService.deleteSingleCost(id, user);
     }
 }
 
