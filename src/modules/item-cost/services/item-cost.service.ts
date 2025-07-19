@@ -3,7 +3,7 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { SingleCost } from 'src/modules/single-cost/single-cost.model';
 import { User } from 'src/modules/users/user/users.model';
 import { ItemCost } from '../item-cost.model';
-import mongoose, { Model } from 'mongoose';
+import mongoose, { Model, Types } from 'mongoose';
 import { EditSingleCostItemDto } from '../item-cost.validation';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { CommonService } from 'src/common/services/common.service';
@@ -34,12 +34,13 @@ export class ItemCostService {
                 {
                     $match: {
                         _id: new mongoose.Types.ObjectId(itemId),
+                        user: user.role === 'user' ? new Types.ObjectId(user._id) : { $exists: true },
                         house: new mongoose.Types.ObjectId(user.house),
                     }
                 }
             ]);
             if (!res) throw new Error("Invalid request");
-
+            
             const updateDto: any = this.commonService.buildUpdateFields<EditSingleCostItemDto>(body, res);
             if (!updateDto) throw new Error("No fields to update");
 
@@ -81,6 +82,7 @@ export class ItemCostService {
                 {
                     $match: {
                         _id: new mongoose.Types.ObjectId(itemId),
+                        user: user.role === 'user' ? new Types.ObjectId(user._id) : { $exists: true },
                         singleCost: new mongoose.Types.ObjectId(costId),
                         house: new mongoose.Types.ObjectId(user.house),
                     }
