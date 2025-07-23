@@ -39,6 +39,12 @@ export class SingleCost {
     })
     items: mongoose.Types.ObjectId[];
 
+    @Prop({
+        required: true,
+        default: false
+    })
+    categorized: boolean;
+
     @Prop({ required: false, type: [FileSchema], default: [] })
     files: File[];
 

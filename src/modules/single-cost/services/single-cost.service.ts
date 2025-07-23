@@ -19,7 +19,12 @@ export class SingleCostService {
     ) { }
 
     // add single cost
-    async addSingleCost(body: AddSingleCostDto, user: IUser) {
+    async addSingleCost(body: AddSingleCostDto, user: IUser): Promise<void> {
+
+        // categorized if false then change quantity of item to 1, as we are expecting only 1 item
+        if (!body.categorized) {
+            body = await this.changeQuantity(body);
+        }
 
         // Start a session
         const session = await this.connection.startSession();
@@ -155,5 +160,16 @@ export class SingleCostService {
             session.endSession();
             throw error;
         }
+    }
+
+    // change quantity of item in single cost if categorized is false
+    changeQuantity(body: AddSingleCostDto): Promise<AddSingleCostDto> {
+        return Promise.resolve({
+            ...body,
+            items: body.items.map(item => ({
+                ...item,
+                quantity: 1,
+            })),
+        });
     }
 }

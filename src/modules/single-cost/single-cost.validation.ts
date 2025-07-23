@@ -2,15 +2,19 @@ import { ApiProperty } from '@nestjs/swagger';
 import {
     ArrayMinSize,
     IsArray,
-    IsDateString,
+    IsBoolean,
     IsNotEmpty,
-    IsNumber,
     IsOptional,
     IsString,
     MaxLength,
     Min,
     MinLength,
+    ValidateIf,
     ValidateNested,
+    ValidationArguments,
+    registerDecorator,
+    ValidationOptions,
+    IsNumber,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -54,6 +58,33 @@ class SingleCostItemDto {
     quantity: number;
 }
 
+function ValidateItemLengthBasedOnCategory(validationOptions?: ValidationOptions) {
+    return function (object: any, propertyName: string) {
+        registerDecorator({
+            name: 'ValidateItemLengthBasedOnCategory',
+            target: object.constructor,
+            propertyName: propertyName,
+            options: validationOptions,
+            validator: {
+                validate(value: any[], args: ValidationArguments) {
+                    const categorized = (args.object as any).categorized;
+                    if (categorized === true) {
+                        return value.length >= 1;
+                    } else {
+                        return value.length === 1;
+                    }
+                },
+                defaultMessage(args: ValidationArguments) {
+                    const categorized = (args.object as any).categorized;
+                    return categorized
+                        ? 'When categorized is true, there must be at least one item.'
+                        : 'When categorized is false, there must be exactly one item.';
+                },
+            },
+        });
+    };
+}
+
 export class AddSingleCostDto {
     @ApiProperty({ example: 'Coles' })
     @IsString({ message: 'Store name must be a string' })
@@ -62,11 +93,16 @@ export class AddSingleCostDto {
     @MaxLength(20, { message: 'Store name must be at most 20 characters long' })
     storeName: string;
 
+    @ApiProperty({ example: true })
+    @IsBoolean({ message: 'Categorized must be a boolean value' })
+    categorized: boolean;
+
     @ApiProperty({ type: [SingleCostItemDto] })
     @IsArray({ message: 'Items must be an array' })
     @ArrayMinSize(1, { message: 'At least one item is required' })
     @ValidateNested({ each: true })
     @Type(() => SingleCostItemDto)
+    @ValidateItemLengthBasedOnCategory()
     items: SingleCostItemDto[];
 
     @ApiProperty({ type: [FileDto], required: false })
