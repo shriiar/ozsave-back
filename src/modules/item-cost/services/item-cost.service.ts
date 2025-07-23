@@ -105,10 +105,17 @@ export class ItemCostService {
                 {
                     $project: {
                         _id: 1,
+                        // get single cost categorized
+                        categorized: '$singleCost.categorized',
                     }
                 }
             ]);
             if (!res) throw new Error("Invalid request");
+
+            // if the item is not categorized, we cannot delete it as single cost only hold 1 item
+            if (res.categorized === false) {
+                throw new Error("Invalid request");
+            }
 
             // Delete the item cost
             await this.itemCostModel.deleteOne(
