@@ -37,10 +37,30 @@ export class ItemCostService {
                         user: user.role === 'user' ? new Types.ObjectId(user._id) : { $exists: true },
                         house: new mongoose.Types.ObjectId(user.house),
                     }
+                },
+                // lookup to get the single cost details
+                {
+                    $lookup: {
+                        from: COLLECTIONS.singleCosts,
+                        localField: REFERENCE.singleCost,
+                        foreignField: '_id',
+                        as: 'singleCost'
+                    }
+                },
+                {
+                    $unwind: {
+                        path: '$singleCost',
+                        preserveNullAndEmptyArrays: true
+                    }
                 }
             ]);
             if (!res) throw new Error("Invalid request");
-            
+
+            // We cannot change quantity if the single cost is not categorized, we can only update the price
+            if (res?.singleCost?.categorized === false && body?.quantity) {
+                delete body.quantity;
+            }
+
             const updateDto: any = this.commonService.buildUpdateFields<EditSingleCostItemDto>(body, res);
             if (!updateDto) throw new Error("No fields to update");
 
