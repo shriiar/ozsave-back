@@ -50,6 +50,10 @@ export class TotalCostService {
             const totalCost = await this.totalCostModel.findById(totalCostId).session(session);
             if (!totalCost) throw new NotFoundException(`Invalid request`);
 
+            if (totalCost.categorized === false && updateDto.quantity > 1) {
+                updateDto.quantity = 1;
+            }
+
             // Extract shared user info
             const currentUsers = totalCost.item.map(entry => ({
                 itemId: entry.itemId.toString(),

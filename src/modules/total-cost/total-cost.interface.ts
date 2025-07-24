@@ -11,6 +11,7 @@ export interface ITotalCost {
   price: number;
   quantity: number;
   totalPrice: number;
+  categorized: boolean;
   item: ITotalCostItem[];
   houseCost: Types.ObjectId | string | null;
   house: Types.ObjectId | string;

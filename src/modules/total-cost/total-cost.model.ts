@@ -37,6 +37,12 @@ export class TotalCost {
     totalPrice: number;
 
     @Prop({
+        required: true,
+        default: false
+    })
+    categorized: boolean;
+
+    @Prop({
         type: [TotalCostItemSchema],
         required: true
     })
