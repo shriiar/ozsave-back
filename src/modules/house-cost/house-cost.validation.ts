@@ -2,7 +2,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import {
     ArrayMinSize,
     IsArray,
-    IsDateString,
+    IsBoolean,
     IsMongoId,
     IsNotEmpty,
     IsNumber,
@@ -12,6 +12,9 @@ import {
     Min,
     MinLength,
     ValidateNested,
+    registerDecorator,
+    ValidationArguments,
+    ValidationOptions
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -64,6 +67,34 @@ class HouseCostItemDto {
     sharedBy: string[];
 }
 
+// Reusable custom validator
+function ValidateItemLengthBasedOnCategory(validationOptions?: ValidationOptions) {
+    return function (object: any, propertyName: string) {
+        registerDecorator({
+            name: 'ValidateItemLengthBasedOnCategory',
+            target: object.constructor,
+            propertyName: propertyName,
+            options: validationOptions,
+            validator: {
+                validate(value: any[], args: ValidationArguments) {
+                    const categorized = (args.object as any).categorized;
+                    if (categorized === true) {
+                        return value.length >= 1;
+                    } else {
+                        return value.length === 1;
+                    }
+                },
+                defaultMessage(args: ValidationArguments) {
+                    const categorized = (args.object as any).categorized;
+                    return categorized
+                        ? 'When categorized is true, there must be at least one item.'
+                        : 'When categorized is false, there must be exactly one item.';
+                },
+            },
+        });
+    };
+}
+
 export class AddHouseCostDto {
     @ApiProperty({ example: 'Coles' })
     @IsString({ message: 'Store name must be a string' })
@@ -72,11 +103,16 @@ export class AddHouseCostDto {
     @MaxLength(20, { message: 'Store name must be at most 20 characters long' })
     storeName: string;
 
+    @ApiProperty({ example: true })
+    @IsBoolean({ message: 'Categorized must be a boolean value' })
+    categorized: boolean;
+
     @ApiProperty({ type: [HouseCostItemDto] })
     @IsArray({ message: 'Items must be an array' })
     @ArrayMinSize(1, { message: 'At least one item is required' })
     @ValidateNested({ each: true })
     @Type(() => HouseCostItemDto)
+    @ValidateItemLengthBasedOnCategory()
     items: HouseCostItemDto[];
 
     @ApiProperty({ type: [FileDto], required: false })

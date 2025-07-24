@@ -29,6 +29,12 @@ export class HouseCostService {
 
     // add house cost
     async addHouseCost(body: AddHouseCostDto, user: IUser) {
+
+        // categorized if false then change quantity of item to 1, as we are expecting only 1 item
+        if (!body.categorized) {
+            body = await this.changeQuantity(body);
+        }
+
         const session = await this.connection.startSession();
 
         try {
@@ -156,6 +162,17 @@ export class HouseCostService {
         } finally {
             session.endSession();
         }
+    }
+
+    // change quantity of item in single cost if categorized is false
+    changeQuantity(body: AddHouseCostDto): Promise<AddHouseCostDto> {
+        return Promise.resolve({
+            ...body,
+            items: body.items.map(item => ({
+                ...item,
+                quantity: 1,
+            })),
+        });
     }
 }
 

@@ -33,6 +33,12 @@ export class HouseCost {
     date: Date;
 
     @Prop({
+        required: true,
+        default: false
+    })
+    categorized: boolean;
+
+    @Prop({
         type: [mongoose.Schema.Types.ObjectId],
         ref: 'TotalCost',
         required: true,

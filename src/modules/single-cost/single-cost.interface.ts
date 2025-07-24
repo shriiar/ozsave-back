@@ -11,6 +11,7 @@ export interface ISingleCost {
     _id?: string | mongoose.Types.ObjectId;
     storeName: string;
     date?: Date;
+    categorized?: boolean;
     items: mongoose.Types.ObjectId[];
     files?: File[];
     notes?: string | null;
