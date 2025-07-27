@@ -165,6 +165,44 @@ export class HouseCostService {
         }
     }
 
+    // delete house cost
+    // Only admin can delete house cost
+    async deleteHouseCost(costId: string, user: IUser) {
+
+        const session = await this.connection.startSession();
+        try {
+            session.startTransaction();
+
+            const res = await this.houseCostModel.findOne({
+                _id: new Types.ObjectId(costId),
+                house: new Types.ObjectId(user.house),
+            }).session(session);
+
+            if(!res) {
+                throw new Error("Invalid request");
+            }
+            
+            // Delete the house cost
+            await this.houseCostModel.deleteOne({ _id: res._id }).session(session);
+
+            // delete all total costs associated with this house cost
+            await this.totalCostModel.deleteMany({ houseCost: res._id }).session(session);
+
+            // delete all item costs associated with this house cost
+            await this.itemCostModel.deleteMany({ houseCost: res._id }).session(session);
+
+            // Commit the transaction
+            await session.commitTransaction();
+        }
+        catch (error) {
+            await session.abortTransaction();
+            throw error;
+        }
+        finally {
+            session.endSession();
+        }
+    }
+
     // change quantity of item in single cost if categorized is false
     changeQuantity(body: AddHouseCostDto): Promise<AddHouseCostDto> {
         return Promise.resolve({

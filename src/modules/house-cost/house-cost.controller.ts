@@ -1,4 +1,4 @@
-import { Body, Controller, Param, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { HouseCostService } from './services/house-cost.service';
 import { ApiBearerAuth, ApiBody, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
@@ -32,5 +32,16 @@ export class HouseCostController {
         @CurrentUser() user: IUser
     ) {
         return await this.houseCostService.addHouseCost(body, user);
+    }
+
+    @Delete('delete/:costId')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.admin)
+    @ResponseMessage("House cost deleted successfully")
+    async deleteHouseCost(
+        @Param('costId', ValidateMongoId) costId: string,
+        @CurrentUser() user: IUser
+    ) {
+        return await this.houseCostService.deleteHouseCost(costId, user);
     }
 }
