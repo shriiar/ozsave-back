@@ -125,17 +125,12 @@ export class ItemCostService {
                 {
                     $project: {
                         _id: 1,
-                        // get single cost categorized
-                        categorized: '$singleCost.categorized',
+                        // get single cost items length 
+                        itemsLength: { $size: '$singleCost.items' }
                     }
                 }
             ]);
             if (!res) throw new Error("Invalid request");
-
-            // if the item is not categorized, we cannot delete it as single cost only hold 1 item
-            if (res.categorized === false) {
-                throw new Error("Invalid request");
-            }
 
             // Delete the item cost
             await this.itemCostModel.deleteOne(
@@ -143,12 +138,21 @@ export class ItemCostService {
                 { session }
             );
 
-            // pull the item from the single cost
-            await this.singleCostModel.updateOne(
-                { _id: new mongoose.Types.ObjectId(costId) },
-                { $pull: { items: new mongoose.Types.ObjectId(itemId) } },
-                { session }
-            );
+            if (res.itemsLength === 1) {
+                // if items length is 1 then we need to delete the whole single cost
+                await this.singleCostModel.deleteOne({
+                    _id: new Types.ObjectId(costId),
+                    house: new Types.ObjectId(user.house)
+                }, { session });
+            }
+            else {
+                // pull the item from the single cost
+                await this.singleCostModel.updateOne(
+                    { _id: new mongoose.Types.ObjectId(costId) },
+                    { $pull: { items: new mongoose.Types.ObjectId(itemId) } },
+                    { session }
+                );
+            }
 
             // Commit the transaction
             await session.commitTransaction();
