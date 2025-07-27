@@ -1,4 +1,4 @@
-import { Body, Controller, Param, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Param, Put, UseGuards } from '@nestjs/common';
 import { RolesGuard } from 'src/guards/roles.guard';
 import { USER_ROLE } from '../users/user/users.constant';
 import { Roles } from 'src/common/decorators/roles.decorator';
@@ -32,5 +32,17 @@ export class TotalCostController {
         @CurrentUser() user: IUser
     ) {
         return await this.totalCostService.editTotalCost(costId, body, user);
+    }
+
+    // Delete total cost
+    @Delete('delete/:totalCostId')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage("Total cost deleted successfully")
+    async deleteSingleCost(
+        @Param('totalCostId', ValidateMongoId) totalCostId: string,
+        @CurrentUser() user: IUser
+    ) {
+        return await this.totalCostService.deleteTotalCost(totalCostId, user);
     }
 }

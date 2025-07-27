@@ -46,7 +46,7 @@ export class TotalCost {
         type: [TotalCostItemSchema],
         required: true
     })
-    item: TotalCostItem[];
+    items: TotalCostItem[];
 
     @Prop({
         type: mongoose.Schema.Types.ObjectId,

@@ -135,7 +135,7 @@ export class HouseCostService {
                     totalPrice: parseFloat((price * quantity).toFixed(2)),
                     house: new Types.ObjectId(user.house),
                     houseCost: newHouseCostId,
-                    item: totalCostItems,
+                    items: totalCostItems,
                     categorized: body.categorized,
                 });
             }

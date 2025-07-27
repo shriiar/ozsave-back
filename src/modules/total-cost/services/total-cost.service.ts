@@ -55,7 +55,7 @@ export class TotalCostService {
             }
 
             // Extract shared user info
-            const currentUsers = totalCost.item.map(entry => ({
+            const currentUsers = totalCost.items.map(entry => ({
                 itemId: entry.itemId.toString(),
                 sharedBy: entry.sharedBy.toString(),
             }));
@@ -123,7 +123,7 @@ export class TotalCostService {
                     { _id: new Types.ObjectId(totalCostId) },
                     {
                         $pull: {
-                            item: { $or: pulls },
+                            items: { $or: pulls },
                         }
                     },
                     { session }
@@ -171,7 +171,7 @@ export class TotalCostService {
                     { _id: new Types.ObjectId(totalCostId) },
                     {
                         $push: {
-                            item: { $each: newItemsToPush },
+                            items: { $each: newItemsToPush },
                         },
                     },
                     { session }
@@ -184,7 +184,7 @@ export class TotalCostService {
             // Note that we are not updating totalcopst.price, quantity, or totalCost here
             // We will handle that later
             const bulkOps = [];
-            for (const item of totalCost.item) {
+            for (const item of totalCost.items) {
                 const itemIdStr = item.itemId.toString();
                 const sharedByStr = item.sharedBy.toString();
                 const key = `${itemIdStr}_${sharedByStr}`;
@@ -243,6 +243,40 @@ export class TotalCostService {
         catch (err) {
             await session.abortTransaction();
             throw new BadRequestException(err.message);
+        }
+        finally {
+            session.endSession();
+        }
+    }
+
+    // Delete total cost
+    async deleteTotalCost(totalCostId: string, user: IUser) {
+
+        const session = await this.connection.startSession();
+        try {
+            session.startTransaction();
+
+            const [res] = await this.totalCostModel.aggregate([
+                {
+                    $match: {
+                        _id: new Types.ObjectId(totalCostId),
+                        house: new Types.ObjectId(user.house),
+                        // inside of items check if user is sharedBy
+                        items: {
+                            $elemMatch: {
+                                sharedBy: new Types.ObjectId(user._id),
+                            }
+                        }
+                    }
+                },
+            ]);
+
+            // Commit the transaction
+            await session.commitTransaction();
+        }
+        catch (error) {
+            await session.abortTransaction();
+            throw error;
         }
         finally {
             session.endSession();
