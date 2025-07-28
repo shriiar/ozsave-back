@@ -9,6 +9,7 @@ import { ItemCost } from 'src/modules/item-cost/item-cost.model';
 import { HouseCost } from 'src/modules/house-cost/house-cost.model';
 import { TotalCost } from '../total-cost.model';
 import { IItemCost } from 'src/modules/item-cost/item-cost.interface';
+import { COLLECTIONS, REFERENCE } from 'src/common/config/consts';
 
 @Injectable()
 export class TotalCostService {
@@ -261,15 +262,62 @@ export class TotalCostService {
                     $match: {
                         _id: new Types.ObjectId(totalCostId),
                         house: new Types.ObjectId(user.house),
-                        // inside of items check if user is sharedBy
                         items: {
                             $elemMatch: {
-                                sharedBy: new Types.ObjectId(user._id),
+                                sharedBy: new Types.ObjectId(user._id)
                             }
                         }
                     }
                 },
+                // lookup house cost
+                {
+                    $lookup: {
+                        from: COLLECTIONS.houseCosts,
+                        localField: REFERENCE.houseCost,
+                        foreignField: '_id',
+                        as: 'houseCost'
+                    }
+                },
+                {
+                    $unwind: {
+                        path: '$houseCost',
+                        preserveNullAndEmptyArrays: true
+                    }
+                },
+                {
+                    $project: {
+                        _id: 1,
+                        houseCostId: '$houseCost._id',
+                        houseCostTotalCostsLength: { $size: '$houseCost.totalCosts' },
+                    }
+                }
             ]);
+            if (!res) {
+                throw new NotFoundException(`Invalid request`);
+            }
+
+            // delete total cost
+            await this.totalCostModel.deleteOne({ _id: new Types.ObjectId(totalCostId) }).session(session);
+
+            // delete all item costs associated with this total cost
+            await this.itemCostModel.deleteMany({ totalCost: new Types.ObjectId(totalCostId) }).session(session);
+
+            // if res.houseCostTotalCostsLength is 1, delete the house cost
+            if (res.houseCostTotalCostsLength === 1) {
+                await this.houseCostModel.deleteOne({ _id: res.houseCostId }).session(session);
+            } 
+            else {
+                // else, pull the total cost from house cost
+                await this.houseCostModel.updateOne(
+                    { _id: res.houseCostId },
+                    {
+                        $pull: {
+                            totalCosts: new Types.ObjectId(totalCostId),
+                        }
+                    },
+                    { session }
+                );
+            }
 
             // Commit the transaction
             await session.commitTransaction();
