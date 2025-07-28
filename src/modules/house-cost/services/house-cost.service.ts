@@ -209,6 +209,7 @@ export class HouseCostService {
             ...body,
             items: body.items.map(item => ({
                 ...item,
+                name: "Uncategorized Item",
                 quantity: 1,
             })),
         });

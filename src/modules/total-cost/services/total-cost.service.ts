@@ -51,8 +51,8 @@ export class TotalCostService {
             const totalCost = await this.totalCostModel.findById(totalCostId).session(session);
             if (!totalCost) throw new NotFoundException(`Invalid request`);
 
-            if (totalCost.categorized === false && updateDto.quantity > 1) {
-                updateDto.quantity = 1;
+            if (totalCost.categorized === false) {
+                updateDto = await this.changeQuantity(updateDto);
             }
 
             // Extract shared user info
@@ -305,7 +305,7 @@ export class TotalCostService {
             // if res.houseCostTotalCostsLength is 1, delete the house cost
             if (res.houseCostTotalCostsLength === 1) {
                 await this.houseCostModel.deleteOne({ _id: res.houseCostId }).session(session);
-            } 
+            }
             else {
                 // else, pull the total cost from house cost
                 await this.houseCostModel.updateOne(
@@ -329,5 +329,14 @@ export class TotalCostService {
         finally {
             session.endSession();
         }
+    }
+
+    // change quantity of item in single cost if categorized is false
+    changeQuantity(body: EditTotalCostDto): Promise<EditTotalCostDto> {
+        return Promise.resolve({
+            ...body,
+            name: "Uncategorized Item",
+            quantity: 1
+        });
     }
 }
