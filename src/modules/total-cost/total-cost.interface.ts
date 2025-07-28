@@ -15,6 +15,7 @@ export interface ITotalCost {
   paidBy: Types.ObjectId | string;
   items: ITotalCostItem[];
   houseCost: Types.ObjectId | string | null;
+  user: Types.ObjectId | string;
   house: Types.ObjectId | string;
   createdAt?: Date;
   updatedAt?: Date;

@@ -58,7 +58,7 @@ class HouseCostItemDto {
     quantity: number;
 
     @ApiProperty({
-        example: ['67f8f074d8a2b96fbcf69c04', '67f8f07dd8a2b96fbcf69c07'],
+        example: ['67f8f074d8a2b96fbcf69c04', '684e997c12adca8d67558b6a'],
         description: 'Users sharing this item',
     })
     @IsArray({ message: 'sharedBy must be an array' })

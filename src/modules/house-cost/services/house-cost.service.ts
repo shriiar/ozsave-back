@@ -135,6 +135,7 @@ export class HouseCostService {
                     price,
                     quantity,
                     totalPrice: parseFloat((price * quantity).toFixed(2)),
+                    user: new Types.ObjectId(user._id),
                     house: new Types.ObjectId(user.house),
                     houseCost: newHouseCostId,
                     items: totalCostItems,
@@ -156,6 +157,7 @@ export class HouseCostService {
                 items: houseCostItems,
                 files: body.files || [],
                 notes: body.notes || null,
+                user: new Types.ObjectId(user._id),
                 house: new mongoose.Types.ObjectId(user.house),
             });
 
