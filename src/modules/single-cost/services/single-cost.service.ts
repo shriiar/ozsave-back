@@ -78,6 +78,7 @@ export class SingleCostService {
                 price: item.price,
                 quantity: item.quantity,
                 totalPrice: parseFloat((item.price * item.quantity).toFixed(2)),
+                paidBy: new Types.ObjectId(user._id),
                 singleCost: newSingleCostId,
                 user: new Types.ObjectId(user._id),
                 house: new Types.ObjectId(user.house),
@@ -91,7 +92,8 @@ export class SingleCostService {
                 _id: newSingleCostId,
                 items: itemCostIds,
                 user: new mongoose.Types.ObjectId(user._id),
-                house: new mongoose.Types.ObjectId(user.house)
+                house: new mongoose.Types.ObjectId(user.house),
+                paidBy: new Types.ObjectId(user._id),
             });
             await newSingleCost.save({ session });
 

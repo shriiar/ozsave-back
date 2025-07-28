@@ -107,6 +107,11 @@ export class AddHouseCostDto {
     @IsBoolean({ message: 'Categorized must be a boolean value' })
     categorized: boolean;
 
+    @ApiProperty({example: '67f8f074d8a2b96fbcf69c04'})
+    @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
+    @IsNotEmpty({ message: 'PaidBy is required' })
+    paidBy: string;
+
     @ApiProperty({ type: [HouseCostItemDto] })
     @IsArray({ message: 'Items must be an array' })
     @ArrayMinSize(1, { message: 'At least one item is required' })

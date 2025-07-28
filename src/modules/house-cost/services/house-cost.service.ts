@@ -30,15 +30,15 @@ export class HouseCostService {
     // add house cost
     async addHouseCost(body: AddHouseCostDto, user: IUser) {
 
-        // categorized if false then change quantity of item to 1, as we are expecting only 1 item
-        if (!body.categorized) {
-            body = await this.changeQuantity(body);
-        }
-
         const session = await this.connection.startSession();
 
         try {
             session.startTransaction();
+
+            // categorized if false then change quantity of item to 1, as we are expecting only 1 item
+            if (!body.categorized) {
+                body = await this.changeQuantity(body);
+            }
 
             const sharedUserIds = getUniqueUserIds(
                 body.items.map(item => ({
@@ -54,6 +54,7 @@ export class HouseCostService {
                         members: {
                             $all: [
                                 new Types.ObjectId(user._id),
+                                new Types.ObjectId(body.paidBy),
                                 ...sharedUserIds.map(id => new Types.ObjectId(id))
                             ]
                         }
@@ -106,6 +107,7 @@ export class HouseCostService {
                         price: userPrice,
                         quantity,
                         totalPrice: userTotalPrice,
+                        paidBy: new Types.ObjectId(body.paidBy),
                         user: new Types.ObjectId(userId),
                         house: new Types.ObjectId(user.house),
                         singleCost: null,
@@ -137,6 +139,7 @@ export class HouseCostService {
                     houseCost: newHouseCostId,
                     items: totalCostItems,
                     categorized: body.categorized,
+                    paidBy: new Types.ObjectId(body.paidBy),
                 });
             }
 
@@ -148,6 +151,8 @@ export class HouseCostService {
                 storeName: body.storeName,
                 date: new Date(),
                 totalCosts: totalCostIds,
+                categorized: body.categorized,
+                paidBy: new Types.ObjectId(body.paidBy),
                 items: houseCostItems,
                 files: body.files || [],
                 notes: body.notes || null,
@@ -178,10 +183,10 @@ export class HouseCostService {
                 house: new Types.ObjectId(user.house),
             }).session(session);
 
-            if(!res) {
+            if (!res) {
                 throw new Error("Invalid request");
             }
-            
+
             // Delete the house cost
             await this.houseCostModel.deleteOne({ _id: res._id }).session(session);
 

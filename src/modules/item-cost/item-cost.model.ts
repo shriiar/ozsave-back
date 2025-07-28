@@ -20,6 +20,13 @@ export class ItemCost {
 
     @Prop({
         type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        required: true,
+    })
+    paidBy: mongoose.Types.ObjectId;
+
+    @Prop({
+        type: mongoose.Schema.Types.ObjectId,
         ref: 'SingleCost',
         required: false,
         default: null,

@@ -43,6 +43,13 @@ export class TotalCost {
     categorized: boolean;
 
     @Prop({
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        required: true,
+    })
+    paidBy: mongoose.Types.ObjectId;
+
+    @Prop({
         type: [TotalCostItemSchema],
         required: true
     })

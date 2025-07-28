@@ -19,7 +19,8 @@ export interface IHouseCost {
     _id?: string | Types.ObjectId;
     storeName: string;
     date?: Date;
-    categorized?: boolean;
+    categorized: boolean;
+    paidBy: Types.ObjectId | string;
     items: mongoose.Types.ObjectId[];
     files?: File[];
     notes?: string | null;
