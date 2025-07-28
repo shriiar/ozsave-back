@@ -70,7 +70,7 @@ export class SingleCostService {
                 throw new Error("Invalid request");
             }
 
-            // generate new ObjectId as sinfleCosr for itemCost
+            // generate new ObjectId as singleCost for itemCost
             const newSingleCostId = new mongoose.Types.ObjectId();
 
             const itemCostEntries = body.items.map(item => ({
@@ -168,6 +168,7 @@ export class SingleCostService {
             ...body,
             items: body.items.map(item => ({
                 ...item,
+                name: "Uncategorized Item",
                 quantity: 1,
             })),
         });

@@ -61,6 +61,11 @@ export class ItemCostService {
                 delete body.quantity;
             }
 
+            // We can not update the name as well if categrized is false
+            if (res?.singleCost?.categorized === false && body?.name) {
+                delete body.name;
+            }
+
             const updateDto: any = this.commonService.buildUpdateFields<EditSingleCostItemDto>(body, res);
             if (!updateDto) throw new Error("No fields to update");
 
