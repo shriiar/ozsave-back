@@ -5,7 +5,7 @@ import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
 import { RolesGuard } from 'src/guards/roles.guard';
 import { Roles } from 'src/common/decorators/roles.decorator';
 import { USER_ROLE } from '../users/user/users.constant';
-import { AddHouseCostDto } from './house-cost.validation';
+import { AddHouseCostDto, EditHouseCostDto } from './house-cost.validation';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
 import { AddSingleCostDto } from '../single-cost/single-cost.validation';
 import { CurrentUser } from 'src/common/decorators/user.decorator';
@@ -32,6 +32,19 @@ export class HouseCostController {
         @CurrentUser() user: IUser
     ) {
         return await this.houseCostService.addHouseCost(body, user);
+    }
+
+    @Put('edit/:costId')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ApiBody({ type: EditHouseCostDto })
+    @ResponseMessage("House cost updated successfully")
+    async editHouseCost(
+        @Param('costId', ValidateMongoId) costId: string,
+        @Body() body: EditHouseCostDto,
+        @CurrentUser() user: IUser
+    ) {
+        return await this.houseCostService.editHouseCost(costId, body, user);
     }
 
     @Delete('delete/:costId')

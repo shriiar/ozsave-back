@@ -132,3 +132,22 @@ export class AddHouseCostDto {
     @IsString({ message: 'Notes must be a string' })
     notes?: string;
 }
+
+export class EditHouseCostDto {
+    @ApiProperty({ example: 'Coles' })
+    @IsString({ message: 'Store name must be a string' })
+    @IsOptional()
+    @MinLength(3, { message: 'Store name must be at least 3 characters long' })
+    @MaxLength(20, { message: 'Store name must be at most 20 characters long' })
+    storeName: string;
+
+    @ApiProperty({example: '67f8f074d8a2b96fbcf69c04'})
+    @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
+    @IsOptional()
+    paidBy: string;
+
+    @ApiProperty({ example: 'Shared kitchen essentials', required: false })
+    @IsOptional()
+    @IsString({ message: 'Notes must be a string' })
+    notes?: string;
+}

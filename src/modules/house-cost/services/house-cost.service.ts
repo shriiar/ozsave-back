@@ -3,7 +3,7 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
 import { User } from 'src/modules/users/user/users.model';
 import { HouseCost } from '../house-cost.model';
-import { AddHouseCostDto } from '../house-cost.validation';
+import { AddHouseCostDto, EditHouseCostDto } from '../house-cost.validation';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { COLLECTIONS } from 'src/common/config/consts';
 import { House } from 'src/modules/house/house.model';
@@ -14,6 +14,7 @@ import { IItemCost } from 'src/modules/item-cost/item-cost.interface';
 import { ItemCost } from 'src/modules/item-cost/item-cost.model';
 import { TotalCost } from 'src/modules/total-cost/total-cost.model';
 import { ITotalCost } from 'src/modules/total-cost/total-cost.interface';
+import { CommonService } from 'src/common/services/common.service';
 
 @Injectable()
 export class HouseCostService {
@@ -25,6 +26,7 @@ export class HouseCostService {
         @InjectModel(TotalCost.name) private readonly totalCostModel: Model<TotalCost>,
         @InjectModel(HouseCost.name) private readonly houseCostModel: Model<HouseCost>,
         @InjectConnection() private readonly connection: mongoose.Connection,
+        private readonly commonService: CommonService,
     ) { }
 
     // add house cost
@@ -169,6 +171,112 @@ export class HouseCostService {
             throw error;
         } finally {
             session.endSession();
+        }
+    }
+
+    async editHouseCost(costId: string, body: EditHouseCostDto, user: IUser) {
+
+        // Start a session
+        const session = await this.connection.startSession();
+        try {
+            // start transaction
+            session.startTransaction();
+
+
+            const [res] = await this.houseModel.aggregate([
+                {
+                    $match: {
+                        _id: new Types.ObjectId(user.house),
+                        members: {
+                            $all: [
+                                new Types.ObjectId(user._id),
+                                new Types.ObjectId(body.paidBy)
+                            ]
+                        }
+                    }
+                },
+                {
+                    $lookup: {
+                        from: COLLECTIONS.houseCosts,
+                        localField: "_id",
+                        foreignField: "house",
+                        as: "houseCost"
+                    }
+                },
+                {
+                    $unwind: {
+                        path: "$houseCost",
+                        preserveNullAndEmptyArrays: true
+                    }
+                },
+                {
+                    $match: {
+                        "houseCost._id": new Types.ObjectId(costId)
+                    }
+                },
+                {
+                    $project: {
+                        _id: 1,
+                        storeName: "$houseCost.storeName",
+                        paidBy: "$houseCost.paidBy",
+                        notes: "$houseCost.notes",
+                    }
+                }
+            ]);
+            if (!res) throw new Error("Invalid request");
+
+            const updateDto: any = this.commonService.buildUpdateFields<EditHouseCostDto>(body, res);
+            if (!updateDto) throw new Error("No fields to update");
+
+            // Update the house cost
+            await this.houseCostModel.updateOne(
+                {
+                    _id: new Types.ObjectId(costId),
+                    house: new Types.ObjectId(user.house)
+                },
+                {
+                    $set: {
+                        ...updateDto,
+                        updatedAt: new Date(),
+                    }
+                },
+                { session }
+            );
+
+            // if paidBy is changed, update all item costs and total costs
+            if (updateDto.paidBy) {
+                await this.itemCostModel.updateMany(
+                    { houseCost: new Types.ObjectId(costId) },
+                    {
+                        $set: {
+                            paidBy: new Types.ObjectId(updateDto.paidBy),
+                            updatedAt: new Date()
+                        }
+                    },
+                    { session }
+                );
+
+                await this.totalCostModel.updateMany(
+                    { houseCost: new Types.ObjectId(costId) },
+                    {
+                        $set: {
+                            paidBy: new Types.ObjectId(updateDto.paidBy),
+                            updatedAt: new Date()
+                        }
+                    },
+                    { session }
+                );
+            }
+
+            // Commit the transaction
+            await session.commitTransaction();
+            session.endSession();
+        }
+        catch (error) {
+            // Rollback the transaction in case of an error
+            await session.abortTransaction();
+            session.endSession();
+            throw error;
         }
     }
 
