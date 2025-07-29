@@ -3,10 +3,11 @@ import mongoose, { Model, Types } from 'mongoose';
 import { User } from 'src/modules/users/user/users.model';
 import { SingleCost } from '../single-cost.model';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import { AddSingleCostDto } from '../single-cost.validation';
+import { AddSingleCostDto, EditSingleCostDto } from '../single-cost.validation';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { COLLECTIONS } from 'src/common/config/consts';
 import { ItemCost } from 'src/modules/item-cost/item-cost.model';
+import { CommonService } from 'src/common/services/common.service';
 
 @Injectable()
 export class SingleCostService {
@@ -16,6 +17,7 @@ export class SingleCostService {
         @InjectModel(SingleCost.name) private readonly singleCostModel: Model<SingleCost>,
         @InjectModel(ItemCost.name) private readonly itemCostModel: Model<ItemCost>,
         @InjectConnection() private readonly connection: mongoose.Connection,
+        private readonly commonService: CommonService,
     ) { }
 
     // add single cost
@@ -106,6 +108,61 @@ export class SingleCostService {
             await session.abortTransaction();
             session.endSession();
             throw error;
+        }
+    }
+
+    // edit single cost
+    async editSingleCost(costId: string, body: EditSingleCostDto, user: IUser) {
+        
+        // Start a session
+        const session = await this.connection.startSession();
+        try {
+            // start transaction
+            session.startTransaction();
+
+            const [res] = await this.singleCostModel.aggregate([
+                {
+                    $match: {
+                        _id: new Types.ObjectId(costId),
+                        user: user.role === 'user' ? new Types.ObjectId(user._id) : { $exists: true },
+                        house: new Types.ObjectId(user.house),
+                    },
+                },
+                {
+                    $project: {
+                        _id: 1,
+                        storeName: 1,
+                        notes: 1,
+                    },
+                },
+            ]);
+            if (!res) {
+                throw new Error("Invalid request");
+            }
+
+            const updateDto: any = this.commonService.buildUpdateFields<EditSingleCostDto>(body, res);
+            if (!updateDto) throw new Error("No fields to update");
+
+            await this.singleCostModel.updateOne(
+                { _id: new Types.ObjectId(costId) },
+                {
+                    $set: {
+                        ...updateDto,
+                        updatedAt: new Date(),
+                    },
+                },
+                { session }
+            );
+
+            // Commit the transaction
+            await session.commitTransaction();
+        }
+        catch (error) {
+            await session.abortTransaction();
+            throw error;
+        }
+        finally {
+            session.endSession();
         }
     }
 

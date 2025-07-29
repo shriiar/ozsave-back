@@ -117,3 +117,17 @@ export class AddSingleCostDto {
     @IsString({ message: 'Notes must be a string' })
     notes?: string;
 }
+
+export class EditSingleCostDto {
+        @ApiProperty({ example: 'Coles' })
+        @IsString({ message: 'Store name must be a string' })
+        @IsOptional()
+        @MinLength(3, { message: 'Store name must be at least 3 characters long' })
+        @MaxLength(20, { message: 'Store name must be at most 20 characters long' })
+        storeName: string;
+    
+        @ApiProperty({ example: 'Shared kitchen essentials', required: false })
+        @IsOptional()
+        @IsString({ message: 'Notes must be a string' })
+        notes?: string;
+}

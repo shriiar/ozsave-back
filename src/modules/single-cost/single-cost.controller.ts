@@ -1,8 +1,8 @@
-import { Body, Controller, Delete, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { SingleCostService } from './services/single-cost.service';
 import { ApiBearerAuth, ApiBody, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
-import { AddSingleCostDto } from './single-cost.validation';
+import { AddSingleCostDto, EditSingleCostDto } from './single-cost.validation';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
 import { CurrentUser } from 'src/common/decorators/user.decorator';
 import { IUser } from 'src/modules/users/user/users.interface';
@@ -31,6 +31,20 @@ export class SingleCostController {
         @CurrentUser() user: IUser
     ) {
         return await this.singleCostService.addSingleCost(body, user);
+    }
+
+    // edit single cost
+    @Put('edit/:costId')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ApiBody({ type: EditSingleCostDto })
+    @ResponseMessage("Single cost edited successfully")
+    async editSingleCost(
+        @Body() body: EditSingleCostDto,
+        @CurrentUser() user: IUser,
+        @Param('costId', ValidateMongoId) costId: string
+    ) {
+        return await this.singleCostService.editSingleCost(costId, body, user);
     }
 
     @Delete('delete/:id')
