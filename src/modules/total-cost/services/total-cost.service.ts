@@ -139,7 +139,8 @@ export class TotalCostService {
                     {
                         $pull: {
                             items: { $or: pulls },
-                        }
+                        },
+                        $set: { updatedAt: new Date() }
                     },
                     { session }
                 );
@@ -189,6 +190,7 @@ export class TotalCostService {
                         $push: {
                             items: { $each: newItemsToPush },
                         },
+                        $set: { updatedAt: new Date() }
                     },
                     { session }
                 );
@@ -228,7 +230,8 @@ export class TotalCostService {
                                 name: updateDto.name,
                                 price: userPrice,
                                 quantity: updateDto.quantity,
-                                totalPrice: userTotalPrice
+                                totalPrice: userTotalPrice,
+                                updatedAt: new Date()
                             }
                         }
                     }
@@ -246,7 +249,8 @@ export class TotalCostService {
                         name: updateDto.name,
                         price: updateDto.price,
                         quantity: updateDto.quantity,
-                        totalPrice: parseFloat((updateDto.price * updateDto.quantity).toFixed(2))
+                        totalPrice: parseFloat((updateDto.price * updateDto.quantity).toFixed(2)),
+                        updatedAt: new Date()
                     }
                 },
                 { session }
@@ -328,7 +332,8 @@ export class TotalCostService {
                     {
                         $pull: {
                             totalCosts: new Types.ObjectId(totalCostId),
-                        }
+                        },
+                        $set: { updatedAt: new Date() }
                     },
                     { session }
                 );

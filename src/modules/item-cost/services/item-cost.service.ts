@@ -81,7 +81,12 @@ export class ItemCostService {
                 {
                     _id: new mongoose.Types.ObjectId(itemId),
                 },
-                { $set: updateDto },
+                {
+                    $set: {
+                        ...updateDto,
+                        updatedAt: new Date(),
+                    }
+                },
                 { session }
             );
 
@@ -154,7 +159,10 @@ export class ItemCostService {
                 // pull the item from the single cost
                 await this.singleCostModel.updateOne(
                     { _id: new mongoose.Types.ObjectId(costId) },
-                    { $pull: { items: new mongoose.Types.ObjectId(itemId) } },
+                    {
+                        $pull: { items: new mongoose.Types.ObjectId(itemId) },
+                        $set: { updatedAt: new Date() }
+                    },
                     { session }
                 );
             }
