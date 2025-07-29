@@ -48,7 +48,20 @@ export class TotalCostService {
             if (!validateUsers) throw new Error("Invalid request");
 
             // Load the existing TotalCost document
-            const totalCost = await this.totalCostModel.findById(totalCostId).session(session);
+            const [totalCost] = await this.totalCostModel.aggregate([
+                {
+                    $match: {
+                        _id: new Types.ObjectId(totalCostId),
+                        house: new Types.ObjectId(user.house),
+                        items: {
+                            $elemMatch: {
+                                sharedBy: new Types.ObjectId(user._id)
+                            }
+                        }
+                    }
+                },
+            ])
+            
             if (!totalCost) throw new NotFoundException(`Invalid request`);
 
             if (totalCost.categorized === false) {
@@ -215,7 +228,8 @@ export class TotalCostService {
                                 name: updateDto.name,
                                 price: userPrice,
                                 quantity: updateDto.quantity,
-                                totalPrice: userTotalPrice                            }
+                                totalPrice: userTotalPrice
+                            }
                         }
                     }
                 });
