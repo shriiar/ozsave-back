@@ -21,6 +21,21 @@ export class ItemCostService {
         private readonly commonService: CommonService,
     ) { }
 
+    async getSingleCostItems(costId: string, user: IUser) {
+        const res = await this.itemCostModel.aggregate<IItemCost>([
+            {
+                $match: {
+                    singleCost: new mongoose.Types.ObjectId(costId),
+                    user: new Types.ObjectId(user._id),
+                    house: new mongoose.Types.ObjectId(user.house),
+                }
+            }
+        ])
+        
+        return res;
+    }
+
+
     async editSingleCostItem(itemId: string, body: EditSingleCostItemDto, user: IUser) {
 
         // Start a session
