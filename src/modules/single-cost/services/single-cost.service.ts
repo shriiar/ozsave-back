@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import * as moment from 'moment-timezone';
 import mongoose, { Model, Types } from 'mongoose';
 import { User } from 'src/modules/users/user/users.model';
 import { SingleCost } from '../single-cost.model';
@@ -8,6 +9,7 @@ import { IUser } from 'src/modules/users/user/users.interface';
 import { COLLECTIONS } from 'src/common/config/consts';
 import { ItemCost } from 'src/modules/item-cost/item-cost.model';
 import { CommonService } from 'src/common/services/common.service';
+import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 
 @Injectable()
 export class SingleCostService {
@@ -19,6 +21,88 @@ export class SingleCostService {
         @InjectConnection() private readonly connection: mongoose.Connection,
         private readonly commonService: CommonService,
     ) { }
+
+    async getSingleCost(page: number, limit: number, filter: any, user: IUser) {
+
+        page = page || 1;
+        limit = limit || 10;
+        const skip = (page - 1) * limit;
+
+        let { from, to, sortBy, sortOrder } = filter;
+
+        // If from and to are provided, parse them; otherwise default to today
+        if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
+        if (to) to = moment.tz(to, 'YYYY-MM-DD', DEFAULT_TIMEZONE).endOf('day').toDate();
+
+        const today = moment(DEFAULT_TIMEZONE);
+
+        if (!from && to) from = today.startOf('day').toDate();
+        if (from && !to) to = today.endOf('day').toDate();
+
+        const searchCond: any[] = [];
+
+        if (from) {
+            searchCond.push({ createdAt: { $gte: from } });
+        }
+        if (to) {
+            searchCond.push({ createdAt: { $lte: to } });
+        }
+
+        const matchStage = {
+            $match: {
+                ...(searchCond.length && { $and: searchCond }),
+                house: new Types.ObjectId(user.house),
+            }
+        };
+
+        const lookupStage = [
+            {
+                $lookup: {
+                    from: COLLECTIONS.itemCosts,
+                    localField: "items",
+                    foreignField: "_id",
+                    as: "items"
+                }
+            },
+            {
+                $addFields: {
+                    totalPrice: {
+                        $sum: "$items.totalPrice"
+                    }
+                }
+            }
+        ];
+
+        const [res] = await this.singleCostModel.aggregate([
+            matchStage,
+            ...lookupStage,
+            {
+                $project: {
+                    _id: 1,
+                    storeName: 1,
+                    notes: 1,
+                    createdAt: 1,
+                    updatedAt: 1,
+                    totalPrice: 1,
+                }
+            },
+            {
+                $facet: {
+                    data: [
+                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+                        { $skip: skip },
+                        { $limit: limit }
+                    ],
+                    total: [
+                        { $count: "total" }
+                    ]
+                }
+            }
+        ]);
+
+        console.log(res);
+        return res;
+    }
 
     // add single cost
     async addSingleCost(body: AddSingleCostDto, user: IUser): Promise<void> {
@@ -113,7 +197,7 @@ export class SingleCostService {
 
     // edit single cost
     async editSingleCost(costId: string, body: EditSingleCostDto, user: IUser) {
-        
+
         // Start a session
         const session = await this.connection.startSession();
         try {

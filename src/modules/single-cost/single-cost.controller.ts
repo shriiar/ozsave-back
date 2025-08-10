@@ -1,6 +1,6 @@
-import { Body, Controller, Delete, Param, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { SingleCostService } from './services/single-cost.service';
-import { ApiBearerAuth, ApiBody, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
 import { AddSingleCostDto, EditSingleCostDto } from './single-cost.validation';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
@@ -20,6 +20,28 @@ export class SingleCostController {
     constructor(
         private readonly singleCostService: SingleCostService,
     ) { }
+
+    @Get('single-costs')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ApiQuery({ name: 'from', required: false })
+    @ApiQuery({ name: 'to', required: false })
+    @ApiQuery({ name: 'sortBy', required: false })
+    @ApiQuery({ name: 'sortOrder', required: false })
+    async getSingleCost(
+        @Query('page') pageNumber: number,
+        @Query('limit') rowsPerPage: number,
+        @Query('from') from: Date,
+        @Query('to') to: Date,
+        @Query('sortBy') sortBy: string,
+        @Query('sortOrder') sortOrder: number,
+        @CurrentUser() user: IUser,
+    ) {
+        let filter = {
+            from, to, sortBy, sortOrder
+        }
+        return await this.singleCostService.getSingleCost(pageNumber, rowsPerPage, filter, user);
+    }
 
     @Post('add')
     @UseGuards(RolesGuard)
