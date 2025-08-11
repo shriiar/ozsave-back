@@ -12,6 +12,7 @@ import { SingleCostModule } from './modules/single-cost/single-cost.module';
 import { HouseCostModule } from './modules/house-cost/house-cost.module';
 import { ItemCostModule } from './modules/item-cost/item-cost.module';
 import { TotalCostModule } from './modules/total-cost/total-cost.module';
+import { CostModule } from './modules/cost/cost.module';
 
 @Module({
 	imports: [
@@ -25,10 +26,11 @@ import { TotalCostModule } from './modules/total-cost/total-cost.module';
 		AuthModule,
 		HouseModule,
 		AdminModule,
-		SingleCostModule,
-		HouseCostModule,
-		ItemCostModule,
-		TotalCostModule,
+		// SingleCostModule,
+		// HouseCostModule,
+		// ItemCostModule,
+		// TotalCostModule,
+		CostModule,
 	],
 	controllers: [],
 	providers: [Logger],

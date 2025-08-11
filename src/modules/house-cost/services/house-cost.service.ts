@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import * as moment from 'moment-timezone';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
 import { User } from 'src/modules/users/user/users.model';
@@ -15,6 +16,8 @@ import { ItemCost } from 'src/modules/item-cost/item-cost.model';
 import { TotalCost } from 'src/modules/total-cost/total-cost.model';
 import { ITotalCost } from 'src/modules/total-cost/total-cost.interface';
 import { CommonService } from 'src/common/services/common.service';
+import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
+import { share } from 'rxjs';
 
 @Injectable()
 export class HouseCostService {
@@ -28,6 +31,273 @@ export class HouseCostService {
         @InjectConnection() private readonly connection: mongoose.Connection,
         private readonly commonService: CommonService,
     ) { }
+
+    async getHouseCosts(page: number, limit: number, filter: any, user: IUser) {
+
+        console.log(user?._id)
+
+        page = page || 1;
+        limit = limit || 10;
+        const skip = (page - 1) * limit;
+
+        let { from, to, sortBy, sortOrder } = filter;
+
+        // If from and to are provided, parse them; otherwise default to today
+        if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
+        if (to) to = moment.tz(to, 'YYYY-MM-DD', DEFAULT_TIMEZONE).endOf('day').toDate();
+
+        const today = moment(DEFAULT_TIMEZONE);
+
+        if (!from && to) from = today.startOf('day').toDate();
+        if (from && !to) to = today.endOf('day').toDate();
+
+        const searchCond: any[] = [];
+
+        if (from) {
+            searchCond.push({ date: { $gte: from } });
+        }
+        if (to) {
+            searchCond.push({ date: { $lte: to } });
+        }
+
+        const matchStage = {
+            $match: {
+                ...(searchCond.length && { $and: searchCond }),
+                house: new Types.ObjectId(user.house),
+            }
+        };
+
+        const userId = new Types.ObjectId(user._id);
+
+        const lookupStage = [
+            // Lookup totalCosts
+            {
+                $lookup: {
+                    from: COLLECTIONS.totalCosts,
+                    localField: "totalCosts",
+                    foreignField: "_id",
+                    as: "totalCosts"
+                }
+            },
+
+            // Lookup itemsCost (flatten itemIds from totalCosts.items)
+            // {
+            //     $lookup: {
+            //         from: COLLECTIONS.itemCosts,
+            //         let: {
+            //             itemIds: {
+            //                 $reduce: {
+            //                     input: "$totalCosts",
+            //                     initialValue: [],
+            //                     in: {
+            //                         $concatArrays: [
+            //                             "$$value",
+            //                             {
+            //                                 $map: {
+            //                                     input: { $ifNull: ["$$this.items", []] },
+            //                                     as: "it",
+            //                                     in: "$$it.itemId"
+            //                                 }
+            //                             }
+            //                         ]
+            //                     }
+            //                 }
+            //             }
+            //         },
+            //         pipeline: [
+            //             { $match: { $expr: { $in: ["$_id", { $ifNull: ["$$itemIds", []] }] } } }
+            //         ],
+            //         as: "itemsCost"
+            //     }
+            // },
+
+            // {
+            //     $lookup: {
+            //         from: COLLECTIONS.users,
+            //         let: {
+            //             sharedByIds: {
+            //                 $reduce: {
+            //                     input: "$totalCosts",
+            //                     initialValue: [],
+            //                     in: {
+            //                         $concatArrays: [
+            //                             "$$value",
+            //                             {
+            //                                 $map: {
+            //                                     input: { $ifNull: ["$$this.items", []] },
+            //                                     as: "it",
+            //                                     in: "$$it.sharedBy"
+            //                                 }
+            //                             }
+            //                         ]
+            //                     }
+            //                 }
+            //             }
+            //         },
+            //         pipeline: [
+            //             { $match: { $expr: { $in: ["$_id", { $ifNull: ["$$sharedByIds", []] }] } } }
+            //         ],
+            //         as: "sharedBy"
+            //     }
+            // },
+
+
+            // -------->>>>>>>>>>>>>>>>>>>>>
+            // get specific items shared by the user
+            // {
+            //     $lookup: {
+            //         from: COLLECTIONS.itemCosts,
+            //         let: {
+            //             filteredItemIds: {
+            //                 $reduce: {
+            //                     input: "$totalCosts",
+            //                     initialValue: [],
+            //                     in: {
+            //                         $concatArrays: [
+            //                             "$$value",
+            //                             {
+            //                                 $map: {
+            //                                     input: {
+            //                                         $filter: {
+            //                                             input: { $ifNull: ["$$this.items", []] },
+            //                                             as: "it",
+            //                                             cond: {
+            //                                                 $in: [
+            //                                                     new Types.ObjectId(user._id),
+            //                                                     {
+            //                                                         $cond: [
+            //                                                             { $isArray: "$$it.sharedBy" },
+            //                                                             "$$it.sharedBy",
+            //                                                             {
+            //                                                                 $cond: [
+            //                                                                     { $eq: ["$$it.sharedBy", null] },
+            //                                                                     [],
+            //                                                                     ["$$it.sharedBy"]
+            //                                                                 ]
+            //                                                             }
+            //                                                         ]
+            //                                                     }
+            //                                                 ]
+            //                                             }
+            //                                         }
+            //                                     },
+            //                                     as: "filteredItem",
+            //                                     in: "$$filteredItem.itemId"
+            //                                 }
+            //                             }
+            //                         ]
+            //                     }
+            //                 }
+            //             }
+            //         },
+            //         pipeline: [
+            //             {
+            //                 $match: {
+            //                     $expr: {
+            //                         $in: ["$_id", { $ifNull: ["$$filteredItemIds", []] }]
+            //                     }
+            //                 }
+            //             }
+            //         ],
+            //         as: "itemsCost"
+            //     }
+            // },
+
+            // Lookup paidBy user
+            // {
+            //     $lookup: {
+            //         from: COLLECTIONS.users,
+            //         localField: "paidBy",
+            //         foreignField: "_id",
+            //         as: "paidBy"
+            //     }
+            // },
+
+            // Add calculated fields
+            {
+                $addFields: {
+                    // paidBy: { $arrayElemAt: ["$paidBy", 0] },
+
+                    // totalPrice: {
+                    //     $round: [
+                    //         {
+                    //             $sum: {
+                    //                 $map: {
+                    //                     input: "$itemsCost",
+                    //                     as: "item",
+                    //                     in: { $multiply: ["$$item.price", "$$item.quantity"] }
+                    //                 }
+                    //             }
+                    //         },
+                    //         2
+                    //     ]
+                    // },
+
+                    totalPrice: {
+                        $sum: "$totalCosts.totalPrice"
+                    },
+
+                    // sharedBy: {
+                    //     $map: {
+                    //         input: "$sharedBy",
+                    //         as: "user",
+                    //         in: {
+                    //             _id: "$$user._id",
+                    //             name: "$$user.name",
+                    //             email: "$$user.email"
+                    //         }
+                    //     }
+                    // },
+
+                    // items: {
+                    //     $map: {
+                    //         input: "$itemsCost",
+                    //         as: "item",
+                    //         in: {
+                    //             _id: "$$item._id",
+                    //             name: "$$item.name",
+                    //             price: "$$item.price",
+                    //             quantity: "$$item.quantity",
+                    //             totalPrice: "$$item.totalPrice"
+                    //         }
+                    //     }
+                    // },
+                }
+            }
+        ];
+
+        const [res] = await this.houseCostModel.aggregate([
+            matchStage,
+            ...lookupStage,
+            {
+                $project: {
+                    _id: 1,
+                    storeName: 1,
+                    date: 1,
+                    categorized: 1,
+                    notes: 1,
+                    createdAt: 1,
+                    updatedAt: 1,
+                    totalPrice: 1,
+                }
+            },
+            {
+                $facet: {
+                    data: [
+                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+                        { $skip: skip },
+                        { $limit: limit }
+                    ],
+                    total: [
+                        { $count: "total" }
+                    ]
+                }
+            }
+        ]);
+
+        console.log(res);
+        return res;
+    }
 
     // add house cost
     async addHouseCost(body: AddHouseCostDto, user: IUser) {
