@@ -17,6 +17,7 @@ import {
     ValidationOptions
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { Types } from 'mongoose';
 
 class FileDto {
     @ApiProperty({ example: 'file_123' })
@@ -125,4 +126,41 @@ export class AddCostDto {
     @Type(() => CostItemDto)
     @ValidateItemLengthBasedOnCategory()
     costs: CostItemDto[];
+}
+
+export class EditCostDto {
+    @ApiProperty({ example: 'Milk', required: false })
+    @IsString({ message: 'Item name must be a string' })
+    @IsOptional()
+    name: string;
+
+    @ApiProperty({ example: 2.5, required: false })
+    @IsNumber({}, { message: 'Item price must be a number' })
+    @Min(0.01, { message: 'Item price must be greater than 0' })
+    @IsOptional()
+    price: number;
+
+    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04'})
+    @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
+    paidBy: string | Types.ObjectId;
+
+    @ApiProperty({
+        example: ['67f8f074d8a2b96fbcf69c04', '684e997c12adca8d67558b6a'],
+        description: 'Users sharing this item',
+        required: false,
+    })
+    @IsArray({ message: 'sharedBy must be an array' })
+    @ArrayMinSize(1, { message: 'At least one user must be included in sharedBy' })
+    @IsMongoId({ each: true, message: 'Each ID in sharedBy must be a valid Mongo ID' })
+    sharedBy: string[] | Types.ObjectId[];
+
+    @ApiProperty({ example: '2023-10-01T00:00:00.000Z', required: false })
+    @IsOptional()
+    @IsString({ message: 'Date must be a valid date string' })
+    date: string | Date;
+
+    @ApiProperty({ example: 'Shared kitchen essentials', required: false })
+    @IsOptional()
+    @IsString({ message: 'Notes must be a string' })
+    notes: string; 
 }

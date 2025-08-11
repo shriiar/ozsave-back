@@ -5,7 +5,7 @@ import { CommonService } from 'src/common/services/common.service';
 import { House } from 'src/modules/house/house.model';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { User } from 'src/modules/users/user/users.model';
-import { AddCostDto } from '../cost.validation';
+import { AddCostDto, EditCostDto } from '../cost.validation';
 import { ICost } from '../cost.interface';
 import { Cost } from '../cost.model';
 
@@ -17,7 +17,7 @@ export class CostService {
         @InjectModel(House.name) private readonly houseModel: Model<House>,
         @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
         @InjectConnection() private readonly connection: mongoose.Connection,
-        // private readonly commonService: CommonService,
+        private readonly commonService: CommonService,
     ) { }
 
     async addCost(body: AddCostDto, user: IUser) {
@@ -63,6 +63,84 @@ export class CostService {
                 });
                 await newCost.save({ session });
             }
+
+            // Commit the transaction
+            await session.commitTransaction();
+            session.endSession();
+        }
+        catch (error) {
+            // Abort the transaction in case of an error
+            await session.abortTransaction();
+            session.endSession();
+            throw error;
+        }
+    }
+
+    async editCost(costId: string, body: EditCostDto, user: IUser) {
+
+        // Start a session
+        const session = await this.connection.startSession();
+        try {
+            // start transaction
+            session.startTransaction();
+
+            const [res] = await this.houseModel.aggregate([
+                {
+                    $match: {
+                        _id: new Types.ObjectId(user.house),
+                        members: {
+                            $all: [
+                                new Types.ObjectId(user._id),
+                                new Types.ObjectId(body.paidBy),
+                                ...body.sharedBy.map(id => new Types.ObjectId(id))
+                            ]
+                        }
+                    }
+                }
+            ]);
+            if (!res) throw new Error("Invalid request");
+
+            const cost = await this.costModel.findOne({
+                _id: new Types.ObjectId(costId),
+                house: new Types.ObjectId(user.house)
+            }).session(session);
+            if (!cost) throw new Error("Invalid request");
+
+            const updateDto: any = this.commonService.buildUpdateFields<EditCostDto>(body, cost);
+            if (!updateDto) throw new Error("No fields to update");
+
+            // Assign updated fields
+            Object.assign(cost, updateDto, {
+                updatedBy: new Types.ObjectId(user._id),
+                updatedAt: new Date()
+            });
+            await cost.save({ session });
+
+            // Commit the transaction
+            await session.commitTransaction();
+            session.endSession();
+        }
+        catch (error) {
+            // Abort the transaction in case of an error
+            await session.abortTransaction();
+            session.endSession();
+            throw error;
+        }
+    }
+
+    async deleteCost(costId: string, user: IUser) {
+
+        // Start a session
+        const session = await this.connection.startSession();
+        try {
+            // start transaction
+            session.startTransaction();
+
+            const deleted = await this.costModel.findOneAndDelete({
+                _id: new Types.ObjectId(costId),
+                house: new Types.ObjectId(user.house)
+            }).session(session);
+            if (!deleted) throw new Error("Invalid request");
 
             // Commit the transaction
             await session.commitTransaction();
