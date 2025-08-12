@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import * as moment from 'moment-timezone';
 import mongoose, { Model, Types } from 'mongoose';
 import { CommonService } from 'src/common/services/common.service';
 import { House } from 'src/modules/house/house.model';
@@ -8,6 +9,8 @@ import { User } from 'src/modules/users/user/users.model';
 import { AddCostDto, EditCostDto } from '../cost.validation';
 import { ICost } from '../cost.interface';
 import { Cost } from '../cost.model';
+import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
+import { COLLECTIONS } from 'src/common/config/consts';
 
 @Injectable()
 export class CostService {
@@ -19,6 +22,125 @@ export class CostService {
         @InjectConnection() private readonly connection: mongoose.Connection,
         private readonly commonService: CommonService,
     ) { }
+
+    async getCosts(page: number, limit: number, filter: any, user: IUser) {
+
+        page = page || 1;
+        limit = limit || 10;
+        const skip = (page - 1) * limit;
+
+        let { paidBy, isOnlyUserCost, from, to, sortBy, sortOrder } = filter;
+
+        // If from and to are provided, parse them; otherwise default to today
+        if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
+        if (to) to = moment.tz(to, 'YYYY-MM-DD', DEFAULT_TIMEZONE).endOf('day').toDate();
+
+        const today = moment.tz(DEFAULT_TIMEZONE);
+
+        if (!from && to) from = today.startOf('day').toDate();
+        if (from && !to) to = today.endOf('day').toDate();
+
+        const searchCond: any[] = [];
+
+        if (from) {
+            searchCond.push({ date: { $gte: from } });
+        }
+        if (to) {
+            searchCond.push({ date: { $lte: to } });
+        }
+        if (paidBy) {
+            searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
+        }
+        if (isOnlyUserCost) {
+            searchCond.push({ sharedBy: { $in: [new Types.ObjectId(user._id)] } });
+        }
+
+        const matchStage = {
+            $match: {
+                ...(searchCond.length && { $and: searchCond }),
+                house: new Types.ObjectId(user.house),
+            }
+        };
+
+        const [res] = await this.costModel.aggregate([
+            matchStage,
+            {
+                $addFields: {
+                    userShare: {
+                        $cond: {
+                            if: { $in: [new Types.ObjectId(user._id), "$sharedBy"] },
+                            then: {
+                                $round: [
+                                    { $divide: ["$amount", { $size: "$sharedBy" }] },
+                                    2
+                                ]
+                            },
+                            else: 0
+                        }
+                    }
+                }
+            },
+            {
+                $project: {
+                    _id: 1,
+                    name: 1,
+                    date: 1,
+                    amount: 1,
+                    userShare: 1,
+                }
+            },
+            {
+                $facet: {
+                    data: [
+                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+                        { $skip: skip },
+                        { $limit: limit }
+                    ],
+                    total: [
+                        { $count: "total" },
+                    ],
+                    amounts: [
+                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+                        { $skip: skip },
+                        { $limit: limit },
+                        {
+                            $group: {
+                                _id: null,
+                                totalUserShare: { $sum: "$userShare" },
+                                totalAmount: { $sum: "$amount" }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]);
+        return res;
+    }
+
+    async getSingleCost(costId: string, user: IUser) {
+
+        const cost = await this.costModel.findOne({
+            _id: new Types.ObjectId(costId),
+            house: new Types.ObjectId(user.house)
+        }).populate('paidBy', 'name email')
+            .populate('addedBy', 'name email')
+            .populate('updatedBy', 'name email')
+            .populate('sharedBy', 'name email');
+        if (!cost) throw new Error("Cost not found");
+
+        // user share calculation
+        let userShare = 0;
+        userShare = cost.sharedBy.some(u =>
+            new Types.ObjectId(u._id).toString() === new Types.ObjectId(user._id).toString()
+        )
+            ? Math.round(cost.amount / cost.sharedBy.length * 100) / 100
+            : 0;
+
+        return {
+            ...cost.toObject(),
+            userShare: userShare,
+        };
+    }
 
     async addCost(body: AddCostDto, user: IUser) {
 
@@ -56,7 +178,7 @@ export class CostService {
                     addedBy: new Types.ObjectId(user._id),
                     updatedBy: new Types.ObjectId(user._id),
                     sharedBy: cost.sharedBy.map(id => new Types.ObjectId(id)),
-                    price: Math.round(cost.price * 100) / 100,
+                    amount: Math.round(cost.amount * 100) / 100,
                     house: new Types.ObjectId(user.house),
                     files: cost.files || [],
                     notes: cost.notes || null,

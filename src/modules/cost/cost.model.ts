@@ -47,7 +47,7 @@ export class Cost {
     sharedBy: mongoose.Types.ObjectId[];
 
     @Prop({ required: true })
-    price: number;
+    amount: number;
 
     @Prop({ required: false, type: [FileSchema], default: [] })
     files: File[];

@@ -49,10 +49,10 @@ class CostItemDto {
     name: string;
 
     @ApiProperty({ example: 2.5 })
-    @IsNumber({}, { message: 'Item price must be a number' })
-    @Min(0.01, { message: 'Item price must be greater than 0' })
-    @IsNotEmpty({ message: 'Item price is required' })
-    price: number;
+    @IsNumber({}, { message: 'Amount must be a number' })
+    @Min(0.01, { message: 'Amount must be greater than 0' })
+    @IsNotEmpty({ message: 'Amount is required' })
+    amount: number;
 
     @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04' })
     @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
@@ -135,10 +135,10 @@ export class EditCostDto {
     name: string;
 
     @ApiProperty({ example: 2.5, required: false })
-    @IsNumber({}, { message: 'Item price must be a number' })
-    @Min(0.01, { message: 'Item price must be greater than 0' })
+    @IsNumber({}, { message: 'Amount must be a number' })
+    @Min(0.01, { message: 'Amount must be greater than 0' })
     @IsOptional()
-    price: number;
+    amount: number;
 
     @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04'})
     @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })

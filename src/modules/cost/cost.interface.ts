@@ -13,7 +13,7 @@ export interface ICost {
     date?: Date;
     paidBy: Types.ObjectId;
     sharedBy: Types.ObjectId[];
-    price: number;
+    amount: number;
     files?: IFile[];
     notes?: string | null;
     addedBy: Types.ObjectId;

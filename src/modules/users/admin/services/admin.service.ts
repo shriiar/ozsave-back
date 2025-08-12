@@ -314,6 +314,7 @@ export class AdminService {
             COLLECTIONS.houseCosts,
             COLLECTIONS.totalCosts,
             COLLECTIONS.itemCosts,
+            COLLECTIONS.costs
         ];
 
         const { MongoClient } = require('mongodb');
