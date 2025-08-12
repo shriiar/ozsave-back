@@ -85,7 +85,7 @@ export class CostService {
                     _id: 1,
                     name: 1,
                     date: 1,
-                    amount: 1,
+                    amount: { $round: ["$amount", 2] },
                     userShare: 1,
                 }
             },
@@ -106,11 +106,26 @@ export class CostService {
                         {
                             $group: {
                                 _id: null,
-                                totalUserShare: { $sum: "$userShare" },
-                                totalAmount: { $sum: "$amount" }
+                                totalUserShare: { $sum: { $ifNull: ["$userShare", 0] } },
+                                totalAmount: { $sum: { $ifNull: ["$amount", 0] } }
+                            }
+                        },
+                        {
+                            $project: {
+                                _id: 0,
+                                totalUserShare: { $round: ["$totalUserShare", 2] },
+                                totalAmount: { $round: ["$totalAmount", 2] }
                             }
                         }
                     ]
+                }
+            },
+            {
+                // Unwrap totals and total count arrays
+                $project: {
+                    data: 1,
+                    total: { $arrayElemAt: ["$total.total", 0] },
+                    amounts: { $arrayElemAt: ["$amounts", 0] }
                 }
             }
         ]);
