@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Param, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Put, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
 import { ItemCostService } from './services/item-cost.service';
@@ -20,6 +20,18 @@ export class ItemCostController {
     constructor(
         private readonly itemCostService: ItemCostService,
     ) { }
+
+    // get single cost items
+    @Get('single-cost-items/:costId')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage("Single cost items retrieved successfully")
+    async getSingleCostItems(
+        @Param('costId', ValidateMongoId) costId: string,
+        @CurrentUser() user: IUser
+    ) {
+        return await this.itemCostService.getSingleCostItems(costId, user);
+    }
 
     @Put('edit-single-cost-item/:itemId')
     @UseGuards(RolesGuard)

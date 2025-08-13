@@ -5,6 +5,8 @@ import { ItemCostSchema } from "src/modules/item-cost/item-cost.model";
 import { SingleCost, SingleCostSchema } from "src/modules/single-cost/single-cost.model";
 import { User, UserSchema } from "src/modules/users/user/users.model";
 import { TotalCostSchema } from "src/modules/total-cost/total-cost.model";
+import { CostSchema } from "src/modules/cost/cost.model";
+import { BalanceSchema } from "src/modules/balance/balance.model";
 
 const models = {
 	'User': {
@@ -17,24 +19,14 @@ const models = {
 		schema: HouseSchema,
 	},
 
-	'ItemCost': {
-		name: 'ItemCost',
-		schema: ItemCostSchema
+	'Cost': {
+		name: 'Cost',
+		schema: CostSchema
 	},
 
-	'TotalCost': {
-		name: 'TotalCost',
-		schema: TotalCostSchema
-	},
-
-	'SingleCost': {
-		name: 'SingleCost',
-		schema: SingleCostSchema
-	},
-
-	'HouseCost': {
-		name: 'HouseCost',
-		schema: HouseCostSchema
+	'Balance': {
+		name: 'Balance',
+		schema: BalanceSchema
 	},
 }
 

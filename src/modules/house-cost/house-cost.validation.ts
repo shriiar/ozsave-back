@@ -58,7 +58,7 @@ class HouseCostItemDto {
     quantity: number;
 
     @ApiProperty({
-        example: ['67f8f074d8a2b96fbcf69c04', '67f8f07dd8a2b96fbcf69c07'],
+        example: ['67f8f074d8a2b96fbcf69c04', '684e997c12adca8d67558b6a'],
         description: 'Users sharing this item',
     })
     @IsArray({ message: 'sharedBy must be an array' })
@@ -107,6 +107,11 @@ export class AddHouseCostDto {
     @IsBoolean({ message: 'Categorized must be a boolean value' })
     categorized: boolean;
 
+    @ApiProperty({example: '67f8f074d8a2b96fbcf69c04'})
+    @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
+    @IsNotEmpty({ message: 'PaidBy is required' })
+    paidBy: string;
+
     @ApiProperty({ type: [HouseCostItemDto] })
     @IsArray({ message: 'Items must be an array' })
     @ArrayMinSize(1, { message: 'At least one item is required' })
@@ -121,6 +126,25 @@ export class AddHouseCostDto {
     @ValidateNested({ each: true })
     @Type(() => FileDto)
     files?: FileDto[];
+
+    @ApiProperty({ example: 'Shared kitchen essentials', required: false })
+    @IsOptional()
+    @IsString({ message: 'Notes must be a string' })
+    notes?: string;
+}
+
+export class EditHouseCostDto {
+    @ApiProperty({ example: 'Coles' })
+    @IsString({ message: 'Store name must be a string' })
+    @IsOptional()
+    @MinLength(3, { message: 'Store name must be at least 3 characters long' })
+    @MaxLength(20, { message: 'Store name must be at most 20 characters long' })
+    storeName: string;
+
+    @ApiProperty({example: '67f8f074d8a2b96fbcf69c04'})
+    @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
+    @IsOptional()
+    paidBy: string;
 
     @ApiProperty({ example: 'Shared kitchen essentials', required: false })
     @IsOptional()

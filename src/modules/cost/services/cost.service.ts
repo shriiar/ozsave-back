@@ -1,0 +1,338 @@
+import { Injectable } from '@nestjs/common';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import * as moment from 'moment-timezone';
+import mongoose, { Model, Types } from 'mongoose';
+import { CommonService } from 'src/common/services/common.service';
+import { House } from 'src/modules/house/house.model';
+import { IUser } from 'src/modules/users/user/users.interface';
+import { User } from 'src/modules/users/user/users.model';
+import { AddCostDto, EditCostDto } from '../cost.validation';
+import { ICost } from '../cost.interface';
+import { Cost } from '../cost.model';
+import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
+import { COLLECTIONS } from 'src/common/config/consts';
+import { BalanceService } from 'src/modules/balance/services/balance.service';
+
+@Injectable()
+export class CostService {
+
+    constructor(
+        @InjectModel(House.name) private readonly houseModel: Model<House>,
+        @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
+        @InjectConnection() private readonly connection: mongoose.Connection,
+        private readonly balanceService: BalanceService,
+        private readonly commonService: CommonService,
+    ) { }
+
+    async getCosts(page: number, limit: number, filter: any, user: IUser) {
+
+        return this.balanceService.computeMinimalSettlementsForHouse(user.house);
+
+        page = page || 1;
+        limit = limit || 10;
+        const skip = (page - 1) * limit;
+
+        let { paidBy, isOnlyUserCost, from, to, sortBy, sortOrder } = filter;
+
+        // If from and to are provided, parse them; otherwise default to today
+        if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
+        if (to) to = moment.tz(to, 'YYYY-MM-DD', DEFAULT_TIMEZONE).endOf('day').toDate();
+
+        const today = moment.tz(DEFAULT_TIMEZONE);
+
+        if (!from && to) from = today.startOf('day').toDate();
+        if (from && !to) to = today.endOf('day').toDate();
+
+        const searchCond: any[] = [];
+
+        if (from) {
+            searchCond.push({ date: { $gte: from } });
+        }
+        if (to) {
+            searchCond.push({ date: { $lte: to } });
+        }
+        if (paidBy) {
+            searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
+        }
+        if (isOnlyUserCost) {
+            searchCond.push({ sharedBy: { $in: [new Types.ObjectId(user._id)] } });
+        }
+
+        const matchStage = {
+            $match: {
+                ...(searchCond.length && { $and: searchCond }),
+                house: new Types.ObjectId(user.house),
+            }
+        };
+
+        const [res] = await this.costModel.aggregate([
+            matchStage,
+            {
+                $addFields: {
+                    userShare: {
+                        $cond: {
+                            if: { $in: [new Types.ObjectId(user._id), "$sharedBy"] },
+                            then: {
+                                $round: [
+                                    { $divide: ["$amount", { $size: "$sharedBy" }] },
+                                    2
+                                ]
+                            },
+                            else: 0
+                        }
+                    }
+                }
+            },
+            {
+                $project: {
+                    _id: 1,
+                    name: 1,
+                    date: 1,
+                    amount: { $round: ["$amount", 2] },
+                    userShare: 1,
+                }
+            },
+            {
+                $facet: {
+                    data: [
+                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+                        { $skip: skip },
+                        { $limit: limit }
+                    ],
+                    total: [
+                        { $count: "total" },
+                    ],
+                    amounts: [
+                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+                        { $skip: skip },
+                        { $limit: limit },
+                        {
+                            $group: {
+                                _id: null,
+                                totalUserShare: { $sum: { $ifNull: ["$userShare", 0] } },
+                                totalAmount: { $sum: { $ifNull: ["$amount", 0] } }
+                            }
+                        },
+                        {
+                            $project: {
+                                _id: 0,
+                                totalUserShare: { $round: ["$totalUserShare", 2] },
+                                totalAmount: { $round: ["$totalAmount", 2] }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                // Unwrap totals and total count arrays
+                $project: {
+                    data: 1,
+                    total: { $arrayElemAt: ["$total.total", 0] },
+                    amounts: { $arrayElemAt: ["$amounts", 0] }
+                }
+            }
+        ]);
+        return res;
+    }
+
+    async getSingleCost(costId: string, user: IUser) {
+
+        const cost = await this.costModel.findOne({
+            _id: new Types.ObjectId(costId),
+            house: new Types.ObjectId(user.house)
+        }).populate('paidBy', 'name email')
+            .populate('addedBy', 'name email')
+            .populate('updatedBy', 'name email')
+            .populate('sharedBy', 'name email');
+        if (!cost) throw new Error("Cost not found");
+
+        // user share calculation
+        let userShare = 0;
+        userShare = cost.sharedBy.some(u =>
+            new Types.ObjectId(u._id).toString() === new Types.ObjectId(user._id).toString()
+        )
+            ? Math.round(cost.amount / cost.sharedBy.length * 100) / 100
+            : 0;
+
+        return {
+            ...cost.toObject(),
+            userShare: userShare,
+        };
+    }
+
+    async addCost(body: AddCostDto, user: IUser) {
+        const session = await this.connection.startSession();
+        try {
+            session.startTransaction();
+
+            for (const cost of body.costs) {
+                const [res] = await this.houseModel.aggregate([
+                    {
+                        $match: {
+                            _id: new Types.ObjectId(user.house),
+                            members: {
+                                $all: [
+                                    new Types.ObjectId(user._id),
+                                    new Types.ObjectId(cost.paidBy),
+                                    ...cost.sharedBy.map(id => new Types.ObjectId(id)),
+                                ],
+                            },
+                        },
+                    },
+                ]);
+                if (!res) throw new Error('Invalid request');
+
+                const newCost = new this.costModel({
+                    _id: new Types.ObjectId(),
+                    name: cost.name,
+                    date: cost.date || new Date(),
+                    paidBy: new Types.ObjectId(cost.paidBy),
+                    addedBy: new Types.ObjectId(user._id),
+                    updatedBy: new Types.ObjectId(user._id),
+                    sharedBy: cost.sharedBy.map(id => new Types.ObjectId(id)),
+                    amount: Math.round(cost.amount * 100) / 100,
+                    house: new Types.ObjectId(user.house),
+                    files: cost.files || [],
+                    notes: cost.notes || null,
+                });
+                await newCost.save({ session });
+
+                // apply pairwise deltas immediately
+                await this.balanceService.applyForAdd(
+                    {
+                        house: newCost.house,
+                        paidBy: newCost.paidBy,
+                        sharedBy: newCost.sharedBy as any,
+                        amount: newCost.amount,
+                    },
+                    session
+                );
+            }
+
+            // compact once per request, not per item
+            await this.balanceService.compactHouseBalances(user.house, session);
+
+            await session.commitTransaction();
+        } catch (error) {
+            await session.abortTransaction();
+            throw error;
+        } finally {
+            session.endSession();
+        }
+    }
+
+    async editCost(costId: string, body: EditCostDto, user: IUser) {
+        const session = await this.connection.startSession();
+        try {
+            session.startTransaction();
+
+            const [res] = await this.houseModel.aggregate([
+                {
+                    $match: {
+                        _id: new Types.ObjectId(user.house),
+                        members: {
+                            $all: [
+                                new Types.ObjectId(user._id),
+                                new Types.ObjectId(body.paidBy),
+                                ...body.sharedBy.map(id => new Types.ObjectId(id)),
+                            ],
+                        },
+                    },
+                },
+            ]);
+            if (!res) throw new Error('Invalid request');
+
+            const cost = await this.costModel.findOne({
+                _id: new Types.ObjectId(costId),
+                house: new Types.ObjectId(user.house),
+            }).session(session);
+            if (!cost) throw new Error('Invalid request');
+
+            // snapshot before mutate
+            const oldSnap = {
+                house: new Types.ObjectId(cost.house as any),
+                paidBy: new Types.ObjectId(cost.paidBy as any),
+                sharedBy: (cost.sharedBy as any[]).map(id => new Types.ObjectId(id)),
+                amount: cost.amount,
+            };
+
+            const updateDto: any = this.commonService.buildUpdateFields<EditCostDto>(body, cost);
+            if (!updateDto) throw new Error('No fields to update');
+
+            if (updateDto.paidBy) updateDto.paidBy = new Types.ObjectId(updateDto.paidBy);
+            if (updateDto.sharedBy) updateDto.sharedBy = updateDto.sharedBy.map((id: string) => new Types.ObjectId(id));
+            if (updateDto.amount != null) updateDto.amount = Math.round(updateDto.amount * 100) / 100;
+
+            Object.assign(cost, updateDto, {
+                updatedBy: new Types.ObjectId(user._id),
+                updatedAt: new Date(),
+            });
+            await cost.save({ session });
+
+            const newSnap = {
+                house: new Types.ObjectId(cost.house as any),
+                paidBy: new Types.ObjectId(cost.paidBy as any),
+                sharedBy: (cost.sharedBy as any[]).map(id => new Types.ObjectId(id)),
+                amount: cost.amount,
+            };
+
+            await this.balanceService.applyForEdit(oldSnap, newSnap, session);
+
+            // compact after edit
+            await this.balanceService.compactHouseBalances(user.house, session);
+
+            await session.commitTransaction();
+        } catch (error) {
+            await session.abortTransaction();
+            throw error;
+        } finally {
+            session.endSession();
+        }
+    }
+
+    async deleteCost(costId: string, user: IUser) {
+        const session = await this.connection.startSession();
+        try {
+            session.startTransaction();
+
+            // get the doc first so we can reverse its effect
+            const deleted = await this.costModel.findOneAndDelete({
+                _id: new Types.ObjectId(costId),
+                house: new Types.ObjectId(user.house),
+            }).session(session);
+            if (!deleted) throw new Error('Invalid request');
+
+            await this.balanceService.applyForRemove(
+                {
+                    house: deleted.house,
+                    paidBy: deleted.paidBy,
+                    sharedBy: deleted.sharedBy as any,
+                    amount: deleted.amount,
+                },
+                session
+            );
+
+            // compact after delete
+            await this.balanceService.compactHouseBalances(user.house, session);
+
+            await session.commitTransaction();
+        } catch (error) {
+            await session.abortTransaction();
+            throw error;
+        } finally {
+            session.endSession();
+        }
+    }
+
+    // get unique user ids
+    getUniqueUserIds = (...costGroups: ICost[][]): string[] => {
+        const uniqueUserIds = new Set<string>();
+
+        costGroups.flat().forEach(cost => {
+            cost.sharedBy.forEach(userId => uniqueUserIds.add(userId.toString()));
+        });
+
+        return Array.from(uniqueUserIds);
+    };
+
+}

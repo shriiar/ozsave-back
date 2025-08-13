@@ -45,11 +45,25 @@ export class HouseCost {
     })
     totalCosts: mongoose.Types.ObjectId[];
 
+    @Prop({
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        required: true,
+    })
+    paidBy: mongoose.Types.ObjectId;
+
     @Prop({ required: false, type: [FileSchema], default: [] })
     files: File[];
 
     @Prop({ required: false, default: null })
     notes: string;
+
+    @Prop({
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        required: true,
+    })
+    user: mongoose.Types.ObjectId;
 
     @Prop({
         type: mongoose.Schema.Types.ObjectId,

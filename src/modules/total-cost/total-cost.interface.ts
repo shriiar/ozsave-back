@@ -12,8 +12,10 @@ export interface ITotalCost {
   quantity: number;
   totalPrice: number;
   categorized: boolean;
+  paidBy: Types.ObjectId | string;
   items: ITotalCostItem[];
   houseCost: Types.ObjectId | string | null;
+  user: Types.ObjectId | string;
   house: Types.ObjectId | string;
   createdAt?: Date;
   updatedAt?: Date;

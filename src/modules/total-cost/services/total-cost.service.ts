@@ -48,7 +48,20 @@ export class TotalCostService {
             if (!validateUsers) throw new Error("Invalid request");
 
             // Load the existing TotalCost document
-            const totalCost = await this.totalCostModel.findById(totalCostId).session(session);
+            const [totalCost] = await this.totalCostModel.aggregate([
+                {
+                    $match: {
+                        _id: new Types.ObjectId(totalCostId),
+                        house: new Types.ObjectId(user.house),
+                        items: {
+                            $elemMatch: {
+                                sharedBy: new Types.ObjectId(user._id)
+                            }
+                        }
+                    }
+                },
+            ])
+            
             if (!totalCost) throw new NotFoundException(`Invalid request`);
 
             if (totalCost.categorized === false) {
@@ -98,6 +111,7 @@ export class TotalCostService {
             console.log('Removed Users:', removedUsers);
             console.log('Added Users:', addedUsers);
 
+
             // Handle removed users
             // We are deleting itemCosts and pulling from totalCost.item using bulk operations
             // Note that we are not updating totalcopst.price, quantity, or totalCost here
@@ -125,7 +139,8 @@ export class TotalCostService {
                     {
                         $pull: {
                             items: { $or: pulls },
-                        }
+                        },
+                        $set: { updatedAt: new Date() }
                     },
                     { session }
                 );
@@ -151,6 +166,7 @@ export class TotalCostService {
                         price: userPrice,
                         quantity: updateDto.quantity,
                         totalPrice: userTotalPrice,
+                        paidBy: new Types.ObjectId(totalCost.paidBy),
                         user: new Types.ObjectId(userId),
                         house: new Types.ObjectId(user.house),
                         singleCost: null,
@@ -174,6 +190,7 @@ export class TotalCostService {
                         $push: {
                             items: { $each: newItemsToPush },
                         },
+                        $set: { updatedAt: new Date() }
                     },
                     { session }
                 );
@@ -214,6 +231,7 @@ export class TotalCostService {
                                 price: userPrice,
                                 quantity: updateDto.quantity,
                                 totalPrice: userTotalPrice,
+                                updatedAt: new Date()
                             }
                         }
                     }
@@ -232,6 +250,7 @@ export class TotalCostService {
                         price: updateDto.price,
                         quantity: updateDto.quantity,
                         totalPrice: parseFloat((updateDto.price * updateDto.quantity).toFixed(2)),
+                        updatedAt: new Date()
                     }
                 },
                 { session }
@@ -313,7 +332,8 @@ export class TotalCostService {
                     {
                         $pull: {
                             totalCosts: new Types.ObjectId(totalCostId),
-                        }
+                        },
+                        $set: { updatedAt: new Date() }
                     },
                     { session }
                 );

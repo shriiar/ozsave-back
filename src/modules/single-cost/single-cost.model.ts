@@ -45,6 +45,13 @@ export class SingleCost {
     })
     categorized: boolean;
 
+    @Prop({
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        required: true,
+    })
+    paidBy: mongoose.Types.ObjectId;
+
     @Prop({ required: false, type: [FileSchema], default: [] })
     files: File[];
 

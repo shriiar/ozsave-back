@@ -21,6 +21,21 @@ export class ItemCostService {
         private readonly commonService: CommonService,
     ) { }
 
+    async getSingleCostItems(costId: string, user: IUser) {
+        const res = await this.itemCostModel.aggregate<IItemCost>([
+            {
+                $match: {
+                    singleCost: new mongoose.Types.ObjectId(costId),
+                    user: new Types.ObjectId(user._id),
+                    house: new mongoose.Types.ObjectId(user.house),
+                }
+            }
+        ])
+        
+        return res;
+    }
+
+
     async editSingleCostItem(itemId: string, body: EditSingleCostItemDto, user: IUser) {
 
         // Start a session
@@ -81,7 +96,12 @@ export class ItemCostService {
                 {
                     _id: new mongoose.Types.ObjectId(itemId),
                 },
-                { $set: updateDto },
+                {
+                    $set: {
+                        ...updateDto,
+                        updatedAt: new Date(),
+                    }
+                },
                 { session }
             );
 
@@ -154,7 +174,10 @@ export class ItemCostService {
                 // pull the item from the single cost
                 await this.singleCostModel.updateOne(
                     { _id: new mongoose.Types.ObjectId(costId) },
-                    { $pull: { items: new mongoose.Types.ObjectId(itemId) } },
+                    {
+                        $pull: { items: new mongoose.Types.ObjectId(itemId) },
+                        $set: { updatedAt: new Date() }
+                    },
                     { session }
                 );
             }

@@ -1,3 +1,4 @@
+import { Type } from '@nestjs/common';
 import mongoose, { Types } from 'mongoose';
 
 export interface IFile {
@@ -12,6 +13,7 @@ export interface ISingleCost {
     storeName: string;
     date?: Date;
     categorized?: boolean;
+    paidBy: Types.ObjectId | string;
     items: mongoose.Types.ObjectId[];
     files?: File[];
     notes?: string | null;
