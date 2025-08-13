@@ -167,7 +167,7 @@ export class CostService {
 
             // loop through each cost item
             for (const cost of body.costs) {
-
+            
                 const [res] = await this.houseModel.aggregate([
                     {
                         $match: {
@@ -183,8 +183,7 @@ export class CostService {
                     }
                 ]);
                 if (!res) throw new Error("Invalid request");
-
-                // create cost item
+            
                 const newCost = new this.costModel({
                     _id: new Types.ObjectId(),
                     name: cost.name,
