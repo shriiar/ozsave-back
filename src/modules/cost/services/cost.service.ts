@@ -11,19 +11,22 @@ import { ICost } from '../cost.interface';
 import { Cost } from '../cost.model';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { COLLECTIONS } from 'src/common/config/consts';
+import { BalanceService } from 'src/modules/balance/services/balance.service';
 
 @Injectable()
 export class CostService {
 
     constructor(
-        @InjectModel(User.name) private readonly userModel: Model<User>,
         @InjectModel(House.name) private readonly houseModel: Model<House>,
         @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
         @InjectConnection() private readonly connection: mongoose.Connection,
+        private readonly balanceService: BalanceService,
         private readonly commonService: CommonService,
     ) { }
 
     async getCosts(page: number, limit: number, filter: any, user: IUser) {
+
+        return this.balanceService.computeMinimalSettlementsForHouse(user.house);
 
         page = page || 1;
         limit = limit || 10;
@@ -158,16 +161,11 @@ export class CostService {
     }
 
     async addCost(body: AddCostDto, user: IUser) {
-
-        // Start a session
         const session = await this.connection.startSession();
         try {
-            // start transaction
             session.startTransaction();
 
-            // loop through each cost item
             for (const cost of body.costs) {
-            
                 const [res] = await this.houseModel.aggregate([
                     {
                         $match: {
@@ -176,14 +174,14 @@ export class CostService {
                                 $all: [
                                     new Types.ObjectId(user._id),
                                     new Types.ObjectId(cost.paidBy),
-                                    ...cost.sharedBy.map(id => new Types.ObjectId(id))
-                                ]
-                            }
-                        }
-                    }
+                                    ...cost.sharedBy.map(id => new Types.ObjectId(id)),
+                                ],
+                            },
+                        },
+                    },
                 ]);
-                if (!res) throw new Error("Invalid request");
-            
+                if (!res) throw new Error('Invalid request');
+
                 const newCost = new this.costModel({
                     _id: new Types.ObjectId(),
                     name: cost.name,
@@ -198,26 +196,34 @@ export class CostService {
                     notes: cost.notes || null,
                 });
                 await newCost.save({ session });
+
+                // apply pairwise deltas immediately
+                await this.balanceService.applyForAdd(
+                    {
+                        house: newCost.house,
+                        paidBy: newCost.paidBy,
+                        sharedBy: newCost.sharedBy as any,
+                        amount: newCost.amount,
+                    },
+                    session
+                );
             }
 
-            // Commit the transaction
+            // compact once per request, not per item
+            await this.balanceService.compactHouseBalances(user.house, session);
+
             await session.commitTransaction();
-            session.endSession();
-        }
-        catch (error) {
-            // Abort the transaction in case of an error
+        } catch (error) {
             await session.abortTransaction();
-            session.endSession();
             throw error;
+        } finally {
+            session.endSession();
         }
     }
 
     async editCost(costId: string, body: EditCostDto, user: IUser) {
-
-        // Start a session
         const session = await this.connection.startSession();
         try {
-            // start transaction
             session.startTransaction();
 
             const [res] = await this.houseModel.aggregate([
@@ -228,65 +234,93 @@ export class CostService {
                             $all: [
                                 new Types.ObjectId(user._id),
                                 new Types.ObjectId(body.paidBy),
-                                ...body.sharedBy.map(id => new Types.ObjectId(id))
-                            ]
-                        }
-                    }
-                }
+                                ...body.sharedBy.map(id => new Types.ObjectId(id)),
+                            ],
+                        },
+                    },
+                },
             ]);
-            if (!res) throw new Error("Invalid request");
+            if (!res) throw new Error('Invalid request');
 
             const cost = await this.costModel.findOne({
                 _id: new Types.ObjectId(costId),
-                house: new Types.ObjectId(user.house)
+                house: new Types.ObjectId(user.house),
             }).session(session);
-            if (!cost) throw new Error("Invalid request");
+            if (!cost) throw new Error('Invalid request');
+
+            // snapshot before mutate
+            const oldSnap = {
+                house: new Types.ObjectId(cost.house as any),
+                paidBy: new Types.ObjectId(cost.paidBy as any),
+                sharedBy: (cost.sharedBy as any[]).map(id => new Types.ObjectId(id)),
+                amount: cost.amount,
+            };
 
             const updateDto: any = this.commonService.buildUpdateFields<EditCostDto>(body, cost);
-            if (!updateDto) throw new Error("No fields to update");
+            if (!updateDto) throw new Error('No fields to update');
 
-            // Assign updated fields
+            if (updateDto.paidBy) updateDto.paidBy = new Types.ObjectId(updateDto.paidBy);
+            if (updateDto.sharedBy) updateDto.sharedBy = updateDto.sharedBy.map((id: string) => new Types.ObjectId(id));
+            if (updateDto.amount != null) updateDto.amount = Math.round(updateDto.amount * 100) / 100;
+
             Object.assign(cost, updateDto, {
                 updatedBy: new Types.ObjectId(user._id),
-                updatedAt: new Date()
+                updatedAt: new Date(),
             });
             await cost.save({ session });
 
-            // Commit the transaction
+            const newSnap = {
+                house: new Types.ObjectId(cost.house as any),
+                paidBy: new Types.ObjectId(cost.paidBy as any),
+                sharedBy: (cost.sharedBy as any[]).map(id => new Types.ObjectId(id)),
+                amount: cost.amount,
+            };
+
+            await this.balanceService.applyForEdit(oldSnap, newSnap, session);
+
+            // compact after edit
+            await this.balanceService.compactHouseBalances(user.house, session);
+
             await session.commitTransaction();
-            session.endSession();
-        }
-        catch (error) {
-            // Abort the transaction in case of an error
+        } catch (error) {
             await session.abortTransaction();
-            session.endSession();
             throw error;
+        } finally {
+            session.endSession();
         }
     }
 
     async deleteCost(costId: string, user: IUser) {
-
-        // Start a session
         const session = await this.connection.startSession();
         try {
-            // start transaction
             session.startTransaction();
 
+            // get the doc first so we can reverse its effect
             const deleted = await this.costModel.findOneAndDelete({
                 _id: new Types.ObjectId(costId),
-                house: new Types.ObjectId(user.house)
+                house: new Types.ObjectId(user.house),
             }).session(session);
-            if (!deleted) throw new Error("Invalid request");
+            if (!deleted) throw new Error('Invalid request');
 
-            // Commit the transaction
+            await this.balanceService.applyForRemove(
+                {
+                    house: deleted.house,
+                    paidBy: deleted.paidBy,
+                    sharedBy: deleted.sharedBy as any,
+                    amount: deleted.amount,
+                },
+                session
+            );
+
+            // compact after delete
+            await this.balanceService.compactHouseBalances(user.house, session);
+
             await session.commitTransaction();
-            session.endSession();
-        }
-        catch (error) {
-            // Abort the transaction in case of an error
+        } catch (error) {
             await session.abortTransaction();
-            session.endSession();
             throw error;
+        } finally {
+            session.endSession();
         }
     }
 

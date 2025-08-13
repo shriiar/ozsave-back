@@ -6,6 +6,7 @@ import { SingleCost, SingleCostSchema } from "src/modules/single-cost/single-cos
 import { User, UserSchema } from "src/modules/users/user/users.model";
 import { TotalCostSchema } from "src/modules/total-cost/total-cost.model";
 import { CostSchema } from "src/modules/cost/cost.model";
+import { BalanceSchema } from "src/modules/balance/balance.model";
 
 const models = {
 	'User': {
@@ -21,6 +22,11 @@ const models = {
 	'Cost': {
 		name: 'Cost',
 		schema: CostSchema
+	},
+
+	'Balance': {
+		name: 'Balance',
+		schema: BalanceSchema
 	},
 }
 
