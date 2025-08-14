@@ -1,21 +1,14 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import mongoose, { Document } from 'mongoose';
+import mongoose, { Document, Types } from 'mongoose';
 
 export type CostDocument = Cost & Document;
 
 @Schema({ timestamps: false, _id: false })
 export class File {
-    @Prop({ type: String, required: true })
-    id: string;
-
-    @Prop({ type: String, required: true })
-    name: string;
-
-    @Prop({ type: String, required: true })
-    mimeType: string;
-
-    @Prop({ type: Number, required: true })
-    size: number;
+    @Prop({ type: String, required: true }) id: string;
+    @Prop({ type: String, required: true }) name: string;
+    @Prop({ type: String, required: true }) mimeType: string;
+    @Prop({ type: Number, required: true }) size: number;
 }
 const FileSchema = SchemaFactory.createForClass(File);
 
@@ -23,8 +16,8 @@ const FileSchema = SchemaFactory.createForClass(File);
 export class Cost {
     @Prop({
         required: [true, 'Cost name is required'],
-        minlength: [3, 'Cost name must be at least 3 characters long'],
-        maxlength: [20, 'Cost name must not be more than 20 characters long'],
+        minlength: [3, 'Cost name must be at least 3 chars'],
+        maxlength: [20, 'Cost name must be ≤20 chars'],
         trim: true,
     })
     name: string;
@@ -32,22 +25,14 @@ export class Cost {
     @Prop({ type: Date, default: Date.now })
     date: Date;
 
-    @Prop({
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'User',
-        required: true,
-    })
-    paidBy: mongoose.Types.ObjectId;
+    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
+    paidBy: Types.ObjectId;
 
-    @Prop({
-        type: [mongoose.Schema.Types.ObjectId],
-        ref: 'User',
-        required: true,
-    })
-    sharedBy: mongoose.Types.ObjectId[];
+    @Prop({ type: [mongoose.Schema.Types.ObjectId], ref: 'User', required: true })
+    sharedBy: Types.ObjectId[];
 
-    @Prop({ required: true })
-    amount: number;
+    @Prop({ type: Number, required: true, min: 0 })
+    amountCents: number;
 
     @Prop({ required: false, type: [FileSchema], default: [] })
     files: File[];
@@ -55,28 +40,44 @@ export class Cost {
     @Prop({ required: false, default: null })
     notes: string;
 
-    @Prop({
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'User',
-        required: true,
-    })
-    addedBy: mongoose.Types.ObjectId;
+    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
+    addedBy: Types.ObjectId;
 
-    @Prop({
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'User',
-        required: true,
-    })
-    updatedBy: mongoose.Types.ObjectId;
+    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
+    updatedBy: Types.ObjectId;
 
-    @Prop({
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'House',
-        required: true,
-    })
-    house: mongoose.Types.ObjectId;
+    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'House', required: true })
+    house: Types.ObjectId;
 
     createdAt: Date;
     updatedAt: Date;
 }
+
 export const CostSchema = SchemaFactory.createForClass(Cost);
+
+// convenience virtual in dollars for reads/writes on doc instances
+CostSchema.virtual('amount')
+    .get(function (this: any) {
+        const cents = typeof this.amountCents === 'number' ? this.amountCents : 0;
+        return Number((cents / 100).toFixed(2));
+    })
+    .set(function (this: any, value: number) {
+        const n = Number(value);
+        this.amountCents = Math.round(Number(n.toFixed(2)) * 100);
+    });
+
+// return dollars to clients while keeping amountCents if you want to debug
+CostSchema.set('toJSON', {
+    virtuals: true,
+    transform: (_doc, ret) => {
+        // amount virtual already in dollars
+        // if you want to hide raw cents from the API, uncomment next line
+        // delete ret.amountCents;
+        return ret;
+    }
+});
+CostSchema.set('toObject', { virtuals: true });
+
+CostSchema.index({ house: 1, date: -1 });
+CostSchema.index({ house: 1, paidBy: 1, date: -1 });
+CostSchema.index({ house: 1, sharedBy: 1, date: -1 });

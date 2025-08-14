@@ -13,6 +13,7 @@ import { BalanceModule } from '../balance/balance.module';
     BalanceModule
   ],
   controllers: [CostController],
-  providers: [CostService, CommonService]
+  providers: [CostService, CommonService],
+  exports: [CostService]
 })
 export class CostModule { }
