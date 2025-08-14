@@ -26,8 +26,6 @@ export class CostService {
 
     async getCosts(page: number, limit: number, filter: any, user: IUser) {
 
-        return this.balanceService.computeMinimalSettlementsForHouse(user.house);
-
         page = page || 1;
         limit = limit || 10;
         const skip = (page - 1) * limit;
