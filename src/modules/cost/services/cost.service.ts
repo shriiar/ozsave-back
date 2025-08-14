@@ -5,13 +5,15 @@ import mongoose, { Model, Types } from 'mongoose';
 import { CommonService } from 'src/common/services/common.service';
 import { House } from 'src/modules/house/house.model';
 import { IUser } from 'src/modules/users/user/users.interface';
-import { User } from 'src/modules/users/user/users.model';
 import { AddCostDto, EditCostDto } from '../cost.validation';
 import { ICost } from '../cost.interface';
 import { Cost } from '../cost.model';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
-import { COLLECTIONS } from 'src/common/config/consts';
 import { BalanceService } from 'src/modules/balance/services/balance.service';
+import { AnalyticsService } from 'src/modules/analytics/services/analytics.service';
+
+// convert dollars to cents
+const toCents = (n: number) => Math.round(Number(n.toFixed(2)) * 100);
 
 @Injectable()
 export class CostService {
@@ -21,12 +23,11 @@ export class CostService {
         @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
         @InjectConnection() private readonly connection: mongoose.Connection,
         private readonly balanceService: BalanceService,
+        private readonly analyticsService: AnalyticsService,
         private readonly commonService: CommonService,
     ) { }
 
     async getCosts(page: number, limit: number, filter: any, user: IUser) {
-
-        return this.balanceService.computeMinimalSettlementsForHouse(user.house);
 
         page = page || 1;
         limit = limit || 10;
@@ -74,7 +75,7 @@ export class CostService {
                             if: { $in: [new Types.ObjectId(user._id), "$sharedBy"] },
                             then: {
                                 $round: [
-                                    { $divide: ["$amount", { $size: "$sharedBy" }] },
+                                    { $divide: [{ $divide: ["$amountCents", 100] }, { $size: "$sharedBy" }] },
                                     2
                                 ]
                             },
@@ -88,8 +89,10 @@ export class CostService {
                     _id: 1,
                     name: 1,
                     date: 1,
-                    amount: { $round: ["$amount", 2] },
-                    userShare: 1,
+                    // expose dollars to UI
+                    amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
+                    amountCents: 1,
+                    userShare: 1
                 }
             },
             {
@@ -100,7 +103,7 @@ export class CostService {
                         { $limit: limit }
                     ],
                     total: [
-                        { $count: "total" },
+                        { $count: "total" }
                     ],
                     amounts: [
                         { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
@@ -110,21 +113,20 @@ export class CostService {
                             $group: {
                                 _id: null,
                                 totalUserShare: { $sum: { $ifNull: ["$userShare", 0] } },
-                                totalAmount: { $sum: { $ifNull: ["$amount", 0] } }
+                                totalAmountCents: { $sum: { $ifNull: ["$amountCents", 0] } }
                             }
                         },
                         {
                             $project: {
                                 _id: 0,
                                 totalUserShare: { $round: ["$totalUserShare", 2] },
-                                totalAmount: { $round: ["$totalAmount", 2] }
+                                totalAmount: { $round: [{ $divide: ["$totalAmountCents", 100] }, 2] }
                             }
                         }
                     ]
                 }
             },
             {
-                // Unwrap totals and total count arrays
                 $project: {
                     data: 1,
                     total: { $arrayElemAt: ["$total.total", 0] },
@@ -140,23 +142,27 @@ export class CostService {
         const cost = await this.costModel.findOne({
             _id: new Types.ObjectId(costId),
             house: new Types.ObjectId(user.house)
-        }).populate('paidBy', 'name email')
+        })
+            .populate('paidBy', 'name email')
             .populate('addedBy', 'name email')
             .populate('updatedBy', 'name email')
             .populate('sharedBy', 'name email');
+
         if (!cost) throw new Error("Cost not found");
 
-        // user share calculation
-        let userShare = 0;
-        userShare = cost.sharedBy.some(u =>
+        // user share in dollars to 2dp
+        const included = cost.sharedBy.some(u =>
             new Types.ObjectId(u._id).toString() === new Types.ObjectId(user._id).toString()
-        )
-            ? Math.round(cost.amount / cost.sharedBy.length * 100) / 100
+        );
+        const amountDollars = +(cost.amountCents / 100).toFixed(2);
+        const userShare = included
+            ? +((cost.amountCents / 100) / cost.sharedBy.length).toFixed(2)
             : 0;
 
         return {
             ...cost.toObject(),
-            userShare: userShare,
+            amount: amountDollars, // expose dollars
+            userShare
         };
     }
 
@@ -179,8 +185,11 @@ export class CostService {
                             },
                         },
                     },
-                ]);
+                ]).session(session);
                 if (!res) throw new Error('Invalid request');
+
+                // dollars -> cents
+                const amountCents = toCents(cost.amount);
 
                 const newCost = new this.costModel({
                     _id: new Types.ObjectId(),
@@ -190,26 +199,37 @@ export class CostService {
                     addedBy: new Types.ObjectId(user._id),
                     updatedBy: new Types.ObjectId(user._id),
                     sharedBy: cost.sharedBy.map(id => new Types.ObjectId(id)),
-                    amount: Math.round(cost.amount * 100) / 100,
+                    amountCents: amountCents,
                     house: new Types.ObjectId(user.house),
                     files: cost.files || [],
                     notes: cost.notes || null,
                 });
                 await newCost.save({ session });
 
-                // apply pairwise deltas immediately
+                // update pairwise balances with cents
                 await this.balanceService.applyForAdd(
                     {
                         house: newCost.house,
                         paidBy: newCost.paidBy,
                         sharedBy: newCost.sharedBy as any,
-                        amount: newCost.amount,
+                        amountCents: amountCents,
+                    },
+                    session
+                );
+
+                // analytics
+                await this.analyticsService.onAdd(
+                    {
+                        house: newCost.house,
+                        paidBy: newCost.paidBy,
+                        date: newCost.date,
+                        amountCents: newCost.amountCents, // in cents
                     },
                     session
                 );
             }
 
-            // compact once per request, not per item
+            // optional: compact once per request
             await this.balanceService.compactHouseBalances(user.house, session);
 
             await session.commitTransaction();
@@ -226,6 +246,20 @@ export class CostService {
         try {
             session.startTransaction();
 
+            const cost = await this.costModel.findOne({
+                _id: new Types.ObjectId(costId),
+                house: new Types.ObjectId(user.house),
+            }).session(session);
+            if (!cost) throw new Error('Invalid request');
+
+            const targetPaidBy = body.paidBy
+                ? new Types.ObjectId(body.paidBy)
+                : (cost.paidBy as Types.ObjectId);
+
+            const targetSharedBy: Types.ObjectId[] = body.sharedBy
+                ? body.sharedBy.map(id => new Types.ObjectId(id))
+                : (cost.sharedBy as Types.ObjectId[]);
+
             const [res] = await this.houseModel.aggregate([
                 {
                     $match: {
@@ -233,35 +267,32 @@ export class CostService {
                         members: {
                             $all: [
                                 new Types.ObjectId(user._id),
-                                new Types.ObjectId(body.paidBy),
-                                ...body.sharedBy.map(id => new Types.ObjectId(id)),
+                                targetPaidBy,
+                                ...targetSharedBy,
                             ],
                         },
                     },
                 },
-            ]);
+            ]).session(session);
             if (!res) throw new Error('Invalid request');
 
-            const cost = await this.costModel.findOne({
-                _id: new Types.ObjectId(costId),
-                house: new Types.ObjectId(user.house),
-            }).session(session);
-            if (!cost) throw new Error('Invalid request');
-
-            // snapshot before mutate
             const oldSnap = {
                 house: new Types.ObjectId(cost.house as any),
                 paidBy: new Types.ObjectId(cost.paidBy as any),
-                sharedBy: (cost.sharedBy as any[]).map(id => new Types.ObjectId(id)),
-                amount: cost.amount,
+                sharedBy: (cost.sharedBy as Types.ObjectId[]).map(x => new Types.ObjectId(x)),
+                amountCents: cost.amountCents,
+                date: cost.date,
             };
 
-            const updateDto: any = this.commonService.buildUpdateFields<EditCostDto>(body, cost);
+            const updateDto: any = this.commonService.buildUpdateFields<EditCostDto>(body, cost as any);
             if (!updateDto) throw new Error('No fields to update');
 
             if (updateDto.paidBy) updateDto.paidBy = new Types.ObjectId(updateDto.paidBy);
             if (updateDto.sharedBy) updateDto.sharedBy = updateDto.sharedBy.map((id: string) => new Types.ObjectId(id));
-            if (updateDto.amount != null) updateDto.amount = Math.round(updateDto.amount * 100) / 100;
+            if (updateDto.amount != null) {
+                updateDto.amountCents = toCents(updateDto.amount);
+                delete updateDto.amount;
+            }
 
             Object.assign(cost, updateDto, {
                 updatedBy: new Types.ObjectId(user._id),
@@ -272,14 +303,18 @@ export class CostService {
             const newSnap = {
                 house: new Types.ObjectId(cost.house as any),
                 paidBy: new Types.ObjectId(cost.paidBy as any),
-                sharedBy: (cost.sharedBy as any[]).map(id => new Types.ObjectId(id)),
-                amount: cost.amount,
+                sharedBy: (cost.sharedBy as Types.ObjectId[]).map(x => new Types.ObjectId(x)),
+                amountCents: cost.amountCents,
+                date: cost.date,
             };
 
             await this.balanceService.applyForEdit(oldSnap, newSnap, session);
-
-            // compact after edit
             await this.balanceService.compactHouseBalances(user.house, session);
+
+            await this.analyticsService.onEdit(
+                { house: cost.house, old: oldSnap, next: newSnap },
+                session
+            );
 
             await session.commitTransaction();
         } catch (error) {
@@ -307,13 +342,23 @@ export class CostService {
                     house: deleted.house,
                     paidBy: deleted.paidBy,
                     sharedBy: deleted.sharedBy as any,
-                    amount: deleted.amount,
+                    amountCents: deleted.amountCents,
                 },
                 session
             );
 
             // compact after delete
             await this.balanceService.compactHouseBalances(user.house, session);
+
+            await this.analyticsService.onDelete(
+                {
+                    house: deleted.house,
+                    paidBy: deleted.paidBy,
+                    amountCents: deleted.amountCents,
+                    date: deleted.date,
+                },
+                session
+            );
 
             await session.commitTransaction();
         } catch (error) {
@@ -334,5 +379,4 @@ export class CostService {
 
         return Array.from(uniqueUserIds);
     };
-
 }

@@ -5,33 +5,22 @@ export type BalanceDocument = Balance & Document;
 
 @Schema({ timestamps: true, autoIndex: true })
 export class Balance {
-
-    @Prop({
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'User',
-        required: true,
-    })
+    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
     from: mongoose.Types.ObjectId;
 
-    @Prop({
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'User',
-        required: true,
-    })
+    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
     to: mongoose.Types.ObjectId;
 
-    @Prop({ required: true })
-    amount: number;
-
+    // store integer cents
     @Prop({
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'House',
         required: true,
+        min: [0, 'amountCents must be >= 0'],
+        validate: { validator: Number.isInteger, message: 'amountCents must be an integer' },
     })
-    house: mongoose.Types.ObjectId;
+    amountCents: number;
 
-    // @Prop({ default: 'AUD' })
-    // currency: string; // optional currency, default to AUD
+    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'House', required: true })
+    house: mongoose.Types.ObjectId;
 
     createdAt: Date;
     updatedAt: Date;
@@ -39,5 +28,9 @@ export class Balance {
 
 export const BalanceSchema = SchemaFactory.createForClass(Balance);
 
-// Optional: unique compound index to avoid duplicates
+// one doc per directed pair in a house
 BalanceSchema.index({ from: 1, to: 1, house: 1 }, { unique: true });
+// helpful reads
+BalanceSchema.index({ house: 1 });
+BalanceSchema.index({ house: 1, from: 1 });
+BalanceSchema.index({ house: 1, to: 1 });

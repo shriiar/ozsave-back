@@ -8,12 +8,9 @@ import { GlobalLoggerMiddleware } from './middlewares/globalLogger';
 import { AuthModule } from './modules/auth/auth.module';
 import { HouseModule } from './modules/house/house.module';
 import { AdminModule } from './modules/users/admin/admin.module';
-import { SingleCostModule } from './modules/single-cost/single-cost.module';
-import { HouseCostModule } from './modules/house-cost/house-cost.module';
-import { ItemCostModule } from './modules/item-cost/item-cost.module';
-import { TotalCostModule } from './modules/total-cost/total-cost.module';
 import { CostModule } from './modules/cost/cost.module';
 import { BalanceModule } from './modules/balance/balance.module';
+import { AnalyticsModule } from './modules/analytics/analytics.module';
 
 @Module({
 	imports: [
@@ -27,12 +24,9 @@ import { BalanceModule } from './modules/balance/balance.module';
 		AuthModule,
 		HouseModule,
 		AdminModule,
-		// SingleCostModule,
-		// HouseCostModule,
-		// ItemCostModule,
-		// TotalCostModule,
 		CostModule,
 		BalanceModule,
+		AnalyticsModule,
 	],
 	controllers: [],
 	providers: [Logger],

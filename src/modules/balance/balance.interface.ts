@@ -4,7 +4,7 @@ export interface IBalance {
     _id: string | Types.ObjectId;
     from: Types.ObjectId;
     to: Types.ObjectId;  
-    amount: number;      
+    amountCents: number;      
     house: Types.ObjectId; 
     updatedAt?: Date;    
     createdAt?: Date; 
