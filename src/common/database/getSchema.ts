@@ -3,6 +3,7 @@ import { House, HouseSchema } from "src/modules/house/house.model";
 import { User, UserSchema } from "src/modules/users/user/users.model";
 import { CostSchema } from "src/modules/cost/cost.model";
 import { BalanceSchema } from "src/modules/balance/balance.model";
+import { AnalyticsSchema } from "src/modules/analytics/analytics.model";
 
 const models = {
 	'User': {
@@ -24,6 +25,11 @@ const models = {
 		name: 'Balance',
 		schema: BalanceSchema
 	},
+
+	'Analysis': {
+		name: 'Analysis',
+		schema: AnalyticsSchema
+	}
 }
 
 export const getAllSchema = (): ModelDefinition[] => {

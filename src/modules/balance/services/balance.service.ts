@@ -39,8 +39,6 @@ function splitEvenCents(totalCents: number, n: number): number[] {
 @Injectable()
 export class BalanceService {
   constructor(
-    @InjectModel(House.name) private readonly houseModel: Model<House>,
-    @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
     @InjectModel(Balance.name) private readonly balanceModel: Model<BalanceDocument>,
     @InjectConnection() private readonly connection: mongoose.Connection,
   ) { }
