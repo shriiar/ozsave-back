@@ -26,8 +26,8 @@ const models = {
 		schema: BalanceSchema
 	},
 
-	'Analysis': {
-		name: 'Analysis',
+	'Analytics': {
+		name: 'Analytics',
 		schema: AnalyticsSchema
 	}
 }
