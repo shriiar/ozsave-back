@@ -13,7 +13,7 @@ export const AUTH_ERROR_CAUSE = {
 // Used on service level (business logic)
 export const AUTH_ERROR_MESSAGES = {
 
-    REGISTER: {
+    SIGNUP: {
         EMAIL_ALREADY_EXISTS: 'Email already exists. Please use a different email.',
     },
 

@@ -1,7 +1,7 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { IsEmail, IsLowercase, IsNotEmpty, IsString, IsStrongPassword, MaxLength, MinLength } from "class-validator";
 
-export class UserRegisterDto {
+export class UserSignUpDto {
     @ApiProperty({ example: 'fahim@gmail.com', required: true })
     @IsEmail({}, {message: 'Invalid email address'})
 	@IsLowercase({message: 'Email must be lowercase'})

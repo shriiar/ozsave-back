@@ -6,7 +6,7 @@ import { AUTH_ERROR_CAUSE, AUTH_ERROR_MESSAGES } from '../auth.constant';
 import { comparePassword, hashPassword } from 'src/utils/bcrypt.utils';
 import { JwtService } from '@nestjs/jwt';
 import { IFullUser, IUser } from 'src/modules/users/user/users.interface';
-import { UserLoginDto, UserRegisterDto } from '../auth.validation';
+import { UserLoginDto, UserSignUpDto } from '../auth.validation';
 
 @Injectable()
 export class AuthService {
@@ -16,14 +16,14 @@ export class AuthService {
 		private readonly jwtService: JwtService,
 	) { }
 
-	async register(body: UserRegisterDto): Promise<{ accessToken: string }> {
+	async signUp(body: UserSignUpDto): Promise<{ accessToken: string }> {
 		
 		const email = body.email?.toLowerCase();
 
 		const existingUser = await this.userModel.find({ email });
 		if (existingUser.length) {
 			throw new UnauthorizedException({
-				message: AUTH_ERROR_MESSAGES.REGISTER.EMAIL_ALREADY_EXISTS,
+				message: AUTH_ERROR_MESSAGES.SIGNUP.EMAIL_ALREADY_EXISTS,
 				cause: AUTH_ERROR_CAUSE.EMAIL_ALREADY_EXISTS,
 			});
 		}
@@ -77,6 +77,7 @@ export class AuthService {
 			createdAt: user.createdAt,
 			updatedAt: user.updatedAt,
 		}
+		console.log(accessToken, userData);
 		return { accessToken };
 	}
 

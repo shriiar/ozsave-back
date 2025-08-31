@@ -2,7 +2,7 @@ import { Body, Controller, Post } from '@nestjs/common';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
 import { AuthService } from './services/auth.service';
-import { UserRegisterDto, UserLoginDto } from './auth.validation';
+import { UserSignUpDto, UserLoginDto } from './auth.validation';
 import { AUTH_SUCCESS_MESSAGES } from './auth.constant';
 
 @ApiTags('Auth')
@@ -13,13 +13,13 @@ export class AuthController {
 		private authService: AuthService,
 	) { }
 
-	@Post('register')
-	@ApiBody({ type: UserRegisterDto })
+	@Post('signUp')
+	@ApiBody({ type: UserSignUpDto })
 	@ResponseMessage(AUTH_SUCCESS_MESSAGES.REGISTER)
 	async register(
-		@Body() body: UserRegisterDto
+		@Body() body: UserSignUpDto
 	) {
-		return await this.authService.register(body);
+		return await this.authService.signUp(body);
 	}
 
 	@Post('login')
