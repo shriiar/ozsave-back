@@ -32,6 +32,9 @@ export class User {
 	@Prop({ required: true, unique: true, trim: true, lowercase: true })
 	email: string;
 
+	@Prop({ required: true, minlength: 6 })
+	password: string;
+
 	@Prop({
 		required: false,
 		enum: {

@@ -5,6 +5,7 @@ export interface IUser {
 	_id?: string | mongoose.Types.ObjectId;
 	name: string;
 	email: string;
+	password: string;
 
 	house?: mongoose.Types.ObjectId;
 	houseInvitations?: mongoose.Types.ObjectId[];

@@ -6,14 +6,20 @@ export const AUTH_ERROR_CAUSE = {
     USER_BLOCKED: 'USER_BLOCKED',
     USER_DELETED: 'USER_DELETED',
     NOT_ALLOWED: 'NOT_ALLOWED',
+    EMAIL_ALREADY_EXISTS: 'EMAIL_ALREADY_EXISTS',
 }
 
 
 // Used on service level (business logic)
 export const AUTH_ERROR_MESSAGES = {
+
+    REGISTER: {
+        EMAIL_ALREADY_EXISTS: 'Email already exists. Please use a different email.',
+    },
+
     // Login error messages for both email and social login/register
     LOGIN: {
-        USER_NOT_FOUND: 'You are not registered yet.',
+        USER_NOT_FOUND: 'Invalid email or password',
         USER_DELETED: 'Your account has been deleted. Please contact support.',
         USER_BLOCKED: 'Your account has been blocked. Please contact support.',
         INVALID_CREDENTIALS: 'You have entered an invalid email or password',
