@@ -7,6 +7,8 @@ export interface IUser {
 	email: string;
 	password: string;
 
+	isVerified: boolean;
+
 	house?: mongoose.Types.ObjectId;
 	houseInvitations?: mongoose.Types.ObjectId[];
 

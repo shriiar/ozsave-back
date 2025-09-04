@@ -11,6 +11,7 @@ import { AdminModule } from './modules/users/admin/admin.module';
 import { CostModule } from './modules/cost/cost.module';
 import { BalanceModule } from './modules/balance/balance.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
+import { VerificationModule } from './modules/verification/verification.module';
 
 @Module({
 	imports: [
@@ -20,8 +21,9 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
 			load: [envConfig],
 		}),
 		DatabaseModule,
-		UsersModule,
 		AuthModule,
+		VerificationModule,
+		UsersModule,
 		HouseModule,
 		AdminModule,
 		CostModule,

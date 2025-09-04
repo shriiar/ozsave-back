@@ -64,6 +64,9 @@ export class User {
 	})
 	houseInvitations: mongoose.Types.ObjectId[];
 
+	@Prop({ required: true, default: false })
+	isVerified: boolean;
+
 	createdAt: Date;
 	updatedAt: Date;
 	timezone?: string;

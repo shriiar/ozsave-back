@@ -43,8 +43,9 @@ export const AUTH_ERROR_MESSAGES = {
 // Used on controller level (response messages)
 export const AUTH_SUCCESS_MESSAGES = {
     LOGIN: 'You have successfully logged in.',
-    REGISTER: 'You have successfully registered.',
+    REGISTER: 'You have successfully registered. Please verify your email to activate your account.',
     CHANGE_PASSWORD: 'You have successfully changed your password.',
     FORGOT_PASSWORD: 'A verification code has been sent to your email.',
     RESET_PASSWORD: 'You have successfully reset your password.',
+
 }

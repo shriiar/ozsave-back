@@ -1,12 +1,13 @@
 import { Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import mongoose, { Model } from 'mongoose';
 import { User } from 'src/modules/users/user/users.model';
-import { AUTH_ERROR_CAUSE, AUTH_ERROR_MESSAGES } from '../auth.constant';
+import { AUTH_ERROR_CAUSE, AUTH_ERROR_MESSAGES, AUTH_SUCCESS_MESSAGES } from '../auth.constant';
 import { comparePassword, hashPassword } from 'src/utils/bcrypt.utils';
 import { JwtService } from '@nestjs/jwt';
 import { IFullUser, IUser } from 'src/modules/users/user/users.interface';
 import { UserLoginDto, UserSignUpDto } from '../auth.validation';
+import { VerificationService } from 'src/modules/verification/services/verification.service';
 
 @Injectable()
 export class AuthService {
@@ -14,25 +15,47 @@ export class AuthService {
 	constructor(
 		@InjectModel(User.name) private readonly userModel: Model<User>,
 		private readonly jwtService: JwtService,
+		private readonly verificationService: VerificationService,
+		@InjectConnection() private readonly connection: mongoose.Connection,
 	) { }
 
-	async signUp(body: UserSignUpDto): Promise<{ accessToken: string }> {
-		
-		const email = body.email?.toLowerCase();
+	async signUp(body: UserSignUpDto) {
 
-		const existingUser = await this.userModel.find({ email });
-		if (existingUser.length) {
-			throw new UnauthorizedException({
-				message: AUTH_ERROR_MESSAGES.SIGNUP.EMAIL_ALREADY_EXISTS,
-				cause: AUTH_ERROR_CAUSE.EMAIL_ALREADY_EXISTS,
-			});
+		// Start a session
+		const session = await this.connection.startSession();
+		try {
+			// start transaction
+			session.startTransaction();
+
+			const email = body.email?.toLowerCase();
+
+			const existingUser = await this.userModel.find({ email });
+			if (existingUser.length) {
+				throw new UnauthorizedException({
+					message: AUTH_ERROR_MESSAGES.SIGNUP.EMAIL_ALREADY_EXISTS,
+					cause: AUTH_ERROR_CAUSE.EMAIL_ALREADY_EXISTS,
+				});
+			}
+
+			const hashedPassword = await hashPassword(body.password);
+			const newUser = await this.createUser(email, body.name, hashedPassword);
+
+			await this.verificationService.sendVerificationEmail(newUser, session);
+
+			// Commit the transaction
+			await session.commitTransaction();
+			session.endSession();
+
+			return {
+				message: AUTH_SUCCESS_MESSAGES.REGISTER,
+			}
 		}
-
-		const hashedPassword = await hashPassword(body.password);
-		const newUser = await this.createUser(email, body.name, hashedPassword);
-
-		const accessToken = this.generateAccessToken(newUser);
-		return { accessToken };
+		catch (error) {
+			// Abort the transaction in case of an error
+			await session.abortTransaction();
+			session.endSession();
+			throw error;
+		}
 	}
 
 	async login(body: UserLoginDto): Promise<{ accessToken: string }> {
@@ -43,6 +66,14 @@ export class AuthService {
 			throw new NotFoundException({
 				message: AUTH_ERROR_MESSAGES.LOGIN.USER_NOT_FOUND,
 				cause: AUTH_ERROR_CAUSE.USER_NOT_FOUND,
+			});
+		}
+
+		// is user verified
+		if (!user.isVerified) {
+			throw new UnauthorizedException({
+				message: AUTH_ERROR_MESSAGES.LOGIN.USER_NOT_VERIFIED,
+				cause: AUTH_ERROR_CAUSE.USER_NOT_VERIFIED,
 			});
 		}
 
@@ -65,8 +96,8 @@ export class AuthService {
 				message: AUTH_ERROR_MESSAGES.LOGIN.INVALID_CREDENTIALS,
 				cause: AUTH_ERROR_CAUSE.INVALID_CREDENTIALS,
 			});
-		}	
-		
+		}
+
 		const accessToken = this.generateAccessToken(user);
 		const userData: Partial<IFullUser> = {
 			_id: user._id,
@@ -91,7 +122,7 @@ export class AuthService {
 		return newUser;
 	}
 
-	private generateAccessToken(user: Partial<User>): string {
+	generateAccessToken(user: Partial<User>): string {
 		return this.jwtService.sign({
 			_id: user._id,
 			name: user.name,

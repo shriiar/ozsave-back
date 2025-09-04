@@ -4,6 +4,7 @@ import { User, UserSchema } from "src/modules/users/user/users.model";
 import { CostSchema } from "src/modules/cost/cost.model";
 import { BalanceSchema } from "src/modules/balance/balance.model";
 import { AnalyticsSchema } from "src/modules/analytics/analytics.model";
+import { VerificationSchema } from "src/modules/verification/verification.model";
 
 const models = {
 	'User': {
@@ -29,6 +30,11 @@ const models = {
 	'Analytics': {
 		name: 'Analytics',
 		schema: AnalyticsSchema
+	},
+
+	'Verification': {
+		name: 'Verification',
+		schema: VerificationSchema
 	}
 }
 
