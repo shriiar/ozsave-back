@@ -20,7 +20,7 @@ export class HouseController {
         private readonly houseService: HouseService
     ) { }
 
-    @Post('add')
+    @Post('create')
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user)
     @ApiBody({ type: AddHouseDto })

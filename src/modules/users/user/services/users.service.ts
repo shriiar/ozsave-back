@@ -19,7 +19,13 @@ export class UsersService {
 
 	// get current user profile
 	async getProfile(user: IFullUser) {
-		return this.userModel.findById(user._id).select('-__v -password');
+		const populatedUser = await this.userModel
+		.findById(user._id)
+		.select("-password")
+		.populate("house")   // THIS gives you the full house object
+		.lean();
+	
+	  return populatedUser;
 	}
 
 	// accept invitations
