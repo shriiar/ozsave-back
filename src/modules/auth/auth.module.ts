@@ -9,6 +9,7 @@ import { UsersModule } from '../users/user/users.module';
 import { EnvVariables } from 'src/common/config/envConsts';
 import { DatabaseModule } from 'src/common/database/database.module';
 import { VerificationModule } from '../verification/verification.module';
+import { EmailModule } from '../email/email.module';
 
 @Module({
 	imports: [
@@ -17,6 +18,7 @@ import { VerificationModule } from '../verification/verification.module';
 		ConfigModule,
 		DatabaseModule,
 		VerificationModule,
+		EmailModule,
 
 		JwtModule.registerAsync({
 			imports: [ConfigModule],

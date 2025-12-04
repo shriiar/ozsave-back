@@ -9,8 +9,6 @@ import { AuthModule } from '../auth/auth.module';
   imports: [
     DatabaseModule,
     forwardRef(() => AuthModule),
-
-    // AuthModule,
   ],
   controllers: [VerificationController],
   providers: [VerificationService],

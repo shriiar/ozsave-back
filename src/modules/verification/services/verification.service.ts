@@ -23,23 +23,18 @@ export class VerificationService {
     async sendVerificationEmail(user: Partial<IUser>, session?: ClientSession) {
 
         const code = Math.floor(100000 + Math.random() * 900000).toString();
-
         const hashedCode = hash(code);
         const expiresAt = new Date(Date.now() + CODE_TTL_MS);
-
+      
         const verification = new this.verificationModel({
-            user: user._id,
-            code: hashedCode,
-            expiresAt,
+          user: user._id,
+          code: hashedCode,
+          expiresAt,
         });
-
-        console.log(`Sending verification email to ${user.email} with code ${code}`);
-
-        if (session) {
-            await verification.save({ session });
-        } else {
-            await verification.save();
-        }
+      
+        await verification.save({ session });
+      
+        return code;
     }
 
     async resendVerification(email: string) {
@@ -60,10 +55,10 @@ export class VerificationService {
             // start transaction
             session.startTransaction();
 
-            const user = await this.userModel.findOne({ email }).lean();
+            const user = await this.userModel.findOne({ email }).session(session).lean();
             if (!user) throw new Error("User not found, Please register first");
 
-            const verification = await this.verificationModel.findOne({ user: user._id }).lean();
+            const verification = await this.verificationModel.findOne({ user: user._id }).session(session).lean();
             if (!verification) throw new Error("No verification code found, Please request a new one");
 
             if (verification.code !== hash(code)) throw new Error("Invalid verification code");

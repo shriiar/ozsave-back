@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import mongoose, { Model } from 'mongoose';
+import mongoose, { ClientSession, Model } from 'mongoose';
 import { User } from 'src/modules/users/user/users.model';
 import { AUTH_ERROR_CAUSE, AUTH_ERROR_MESSAGES, AUTH_SUCCESS_MESSAGES } from '../auth.constant';
 import { comparePassword, hashPassword } from 'src/utils/bcrypt.utils';
@@ -8,54 +8,75 @@ import { JwtService } from '@nestjs/jwt';
 import { IFullUser, IUser } from 'src/modules/users/user/users.interface';
 import { UserLoginDto, UserSignUpDto } from '../auth.validation';
 import { VerificationService } from 'src/modules/verification/services/verification.service';
+import { EmailService } from 'src/modules/email/services/email.service';
+import envConfig from 'src/common/config/envConfig';
+import { Verification } from 'src/modules/verification/verification.model';
 
 @Injectable()
 export class AuthService {
 
 	constructor(
 		@InjectModel(User.name) private readonly userModel: Model<User>,
+		@InjectModel(Verification.name) private readonly verificationModel: Model<Verification>,
 		private readonly jwtService: JwtService,
 		private readonly verificationService: VerificationService,
+		private readonly emailService: EmailService,
 		@InjectConnection() private readonly connection: mongoose.Connection,
 	) { }
 
 	async signUp(body: UserSignUpDto) {
 
-		// Start a session
 		const session = await this.connection.startSession();
+		let newUser;
+		let code;
+
 		try {
-			// start transaction
 			session.startTransaction();
 
-			const email = body.email?.toLowerCase();
+			const email = body.email.toLowerCase();
 
-			const existingUser = await this.userModel.find({ email });
-			if (existingUser.length) {
-				throw new UnauthorizedException({
-					message: AUTH_ERROR_MESSAGES.SIGNUP.EMAIL_ALREADY_EXISTS,
-					cause: AUTH_ERROR_CAUSE.EMAIL_ALREADY_EXISTS,
-				});
-			}
+			const exists = await this.userModel.findOne({ email });
+			if (exists) throw new UnauthorizedException("Email exists");
 
 			const hashedPassword = await hashPassword(body.password);
-			const newUser = await this.createUser(email, body.name, hashedPassword);
 
-			await this.verificationService.sendVerificationEmail(newUser, session);
+			newUser = await this.createUser(email, body.name, hashedPassword, session);
 
-			// Commit the transaction
+			// save verification BEFORE email
+			code = await this.verificationService.sendVerificationEmail(newUser, session);
+
 			await session.commitTransaction();
-			session.endSession();
-
-			return {
-				message: AUTH_SUCCESS_MESSAGES.REGISTER,
-			}
-		}
-		catch (error) {
-			// Abort the transaction in case of an error
+		} catch (err) {
 			await session.abortTransaction();
+			throw err;
+		} finally {
 			session.endSession();
-			throw error;
 		}
+
+		// console.log(envConfig().BREVO_VERIFICATION_TEMPLATE_ID);
+
+		// AFTER COMMIT (safe)
+		try {
+			await this.emailService.sendEmail({
+				toEmail: newUser.email,
+				toName: newUser.name,
+				subject: 'Verify your email for OzSave',
+				htmlContent: `<h1>OZSave</h1>
+				  <p>Hello ${newUser.name}, keep this code confidential.</p>
+				  <p>Your verification code is: <b>${code}</b></p>`,
+				// no templateId
+			  });
+		} catch (emailErr) {
+			console.error("Email failed after commit:", emailErr);
+
+			// rollback manually to keep DB clean
+			await this.verificationModel.deleteMany({ user: newUser._id });
+			await this.userModel.deleteOne({ _id: newUser._id });
+
+			throw new Error("VERIFICATION_EMAIL_FAILED");
+		}
+
+		return { message: "Signup successful. Verification email sent." };
 	}
 
 	async login(body: UserLoginDto): Promise<{ accessToken: string }> {
@@ -112,13 +133,15 @@ export class AuthService {
 		return { accessToken };
 	}
 
-	private async createUser(email: string, name: string, password: string) {
-		const newUser = await this.userModel.create({
+	private async createUser(email: string, name: string, password: string, session: ClientSession) {
+		const newUser = new this.userModel({
 			email,
 			name,
 			password,
 			role: 'user',
 		});
+
+		await newUser.save({ session }); // important: inside transaction
 		return newUser;
 	}
 
