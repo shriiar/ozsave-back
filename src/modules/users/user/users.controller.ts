@@ -21,7 +21,7 @@ export class UsersController {
     // get current user profile
     @Get('profile')
     @UseGuards(RolesGuard)
-    @Roles(USER_ROLE.user)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
     @ResponseMessage("User profile fetched successfully")
     async getProfile(
         @CurrentUser() user: IFullUser
