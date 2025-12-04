@@ -11,17 +11,17 @@ export class EmailController {
         private readonly emailService: EmailService,
     ) { }
 
-    @Post('send')
-    @ApiBody({ type: Object })
-    @ResponseMessage("Email sent successfully")
-    async addSingleCost(
-        @Body() body: any,
-    ) {
-        return await this.emailService.sendEmail({
-            toEmail: 'fahimshriiar@gmail.com',
-            toName: 'Fahim',
-            subject: 'Test from OzSave',
-            htmlContent: '<h1>Hello Fahim</h1><p>This is a test email from OzSave.</p>'
-        });
-    }
+//     @Post('send')
+//     @ApiBody({ type: Object })
+//     @ResponseMessage("Email sent successfully")
+//     async addSingleCost(
+//         @Body() body: any,
+//     ) {
+//         return await this.emailService.sendEmail({
+//             toEmail: 'subaitashirin8328@gmail.com',
+//             toName: 'Shiblunii',
+//             subject: 'Intimacy korbi?',
+//             htmlContent: '<h1>Hello Subaita</h1><p>Intimacy korbi chanky??</p>'
+//         });
+//     }
 }

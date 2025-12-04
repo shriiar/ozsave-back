@@ -12,6 +12,7 @@ async function bootstrap() {
 	const conf = await app.resolve<ConfigService>(ConfigService);
 
 	const prefix = conf.get(EnvVariables.APP_PREFIX, 'api');
+	app.setGlobalPrefix(prefix);	
 	const port = process.env.PORT || conf.get(EnvVariables.APP_PORT, '3000');
 	const host = conf.get(EnvVariables.APP_HOST, '0.0.0.0');
 	const env = conf.get(EnvVariables.NODE_ENV, 'prod');

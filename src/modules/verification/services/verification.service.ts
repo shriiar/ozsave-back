@@ -6,9 +6,11 @@ import { Verification } from '../verification.model';
 import { IFullUser, IUser } from 'src/modules/users/user/users.interface';
 import * as crypto from "crypto";
 import { AuthService } from 'src/modules/auth/services/auth.service';
+import { EmailService } from 'src/modules/email/services/email.service';
+import envConfig from 'src/common/config/envConfig';
 
 const hash = (v: string) => crypto.createHash("sha256").update(v).digest("hex");
-const CODE_TTL_MS = 5 * 60 * 1000;
+const CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 @Injectable()
 export class VerificationService {
@@ -17,6 +19,7 @@ export class VerificationService {
         @InjectModel(User.name) private readonly userModel: Model<User>,
         @InjectModel(Verification.name) private readonly verificationModel: Model<Verification>,
         @Inject(forwardRef(() => AuthService)) private readonly authService: AuthService,
+        private readonly emailService: EmailService,
         @InjectConnection() private readonly connection: mongoose.Connection,
     ) { }
 
@@ -38,13 +41,53 @@ export class VerificationService {
     }
 
     async resendVerification(email: string) {
-
-        const user = await this.userModel.findOne({ email }).lean();
-        if (!user) throw new Error("User not found, Please register first");
-
-        await this.verificationModel.deleteMany({ user: user._id });
-
-        return await this.sendVerificationEmail(user);
+        const session = await this.connection.startSession();
+    
+        let user;
+        let code;
+    
+        try {
+            session.startTransaction();
+    
+            user = await this.userModel.findOne({ email }).session(session).lean();
+            if (!user) throw new Error("User not found, Please register first");
+    
+            // remove old codes
+            await this.verificationModel.deleteMany({ user: user._id }).session(session);
+    
+            // create new one (returns raw code, stores hashed)
+            code = await this.sendVerificationEmail(user, session);
+    
+            await session.commitTransaction();
+        } catch (err) {
+            await session.abortTransaction();
+            throw err;
+        } finally {
+            session.endSession();
+        }
+    
+        // after commit → send email safely
+        try {
+            await this.emailService.sendEmail({
+                toEmail: user.email,
+                toName: user.name,
+                subject: 'Your new OzSave verification code',
+                htmlContent: `<h1>OZSave</h1>
+				  <p>Hello ${user.name}, keep this code confidential.</p>
+				  <p>Your verification code is: <b>${code}</b></p>`,
+                // templateId: envConfig().BREVO_VERIFICATION_TEMPLATE_ID as number,
+                params: { code, name: user.name },
+            });
+        } catch (emailErr) {
+            console.error("Resend email failed:", emailErr);
+    
+            // rollback verification to keep consistent state
+            await this.verificationModel.deleteMany({ user: user._id });
+    
+            throw new Error("VERIFICATION_EMAIL_FAILED");
+        }
+    
+        return { message: "Verification code resent." };
     }
 
     async verifyUser(code: string, email: string) {

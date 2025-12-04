@@ -3,7 +3,7 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { User } from '../users.model';
 import mongoose, { Model, Types } from 'mongoose';
 import { isIn } from 'class-validator';
-import { IUser } from '../users.interface';
+import { IFullUser, IUser } from '../users.interface';
 import { House } from 'src/modules/house/house.model';
 import { COLLECTIONS, REFERENCE } from 'src/common/config/consts';
 import { CLIENT_RENEG_LIMIT } from 'tls';
@@ -16,6 +16,11 @@ export class UsersService {
 		@InjectModel(House.name) private readonly houseModel: Model<House>,
 		@InjectConnection() private readonly connection: mongoose.Connection,
 	) { }
+
+	// get current user profile
+	async getProfile(user: IFullUser) {
+		return this.userModel.findById(user._id).select('-__v -password');
+	}
 
 	// accept invitations
 	async acceptInvitation(house: string, user: IUser) {

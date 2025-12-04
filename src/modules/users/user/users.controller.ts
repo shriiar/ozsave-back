@@ -18,6 +18,17 @@ export class UsersController {
 
     constructor(private readonly usersService: UsersService) { }
 
+    // get current user profile
+    @Get('profile')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user)
+    @ResponseMessage("User profile fetched successfully")
+    async getProfile(
+        @CurrentUser() user: IFullUser
+    ) {
+        return await this.usersService.getProfile(user);
+    }
+
     @Put('accept-invitation/:house')
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user)

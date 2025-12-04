@@ -4,10 +4,12 @@ import { VerificationService } from './services/verification.service';
 import { UsersModule } from '../users/user/users.module';
 import { DatabaseModule } from 'src/common/database/database.module';
 import { AuthModule } from '../auth/auth.module';
+import { EmailModule } from '../email/email.module';
 
 @Module({
   imports: [
     DatabaseModule,
+    EmailModule,
     forwardRef(() => AuthModule),
   ],
   controllers: [VerificationController],
