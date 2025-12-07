@@ -24,8 +24,22 @@ export class AdminController {
     @Get('search')
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.admin)
-    async searchUserByNameOrEmail(@Query('search') search: string) {
-        return this.adminService.searchUserByNameOrEmail(search);
+    async searchUserByNameOrEmail(
+        @CurrentUser() user: IFullUser,
+        @Query('search') search: string
+    ) {
+        return this.adminService.searchUserByNameOrEmail(search, user);
+    }
+
+    // get invited users
+    @Get('invited-users')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.admin)
+    @ResponseMessage("Invited users fetched successfully")
+    async getInvitedUsers(
+        @CurrentUser() user: IFullUser
+    ) {
+        return await this.adminService.getInvitedUsers(user);
     }
 
     @Put('invitation/:userId')
