@@ -28,6 +28,20 @@ export class UsersService {
 	  return populatedUser;
 	}
 
+	// get house invitations
+	async getHouseInvitations(user: IUser) {
+		const res = await this.userModel
+		  .findById(user._id)
+		  .select("houseInvitations")
+		  .populate({
+			path: "houseInvitations",
+			select: "_id name createdAt",
+		  })
+		  .lean();
+	  
+		return res?.houseInvitations || [];
+	  }
+
 	// accept invitations
 	async acceptInvitation(house: string, user: IUser) {
 

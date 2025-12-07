@@ -29,6 +29,17 @@ export class UsersController {
         return await this.usersService.getProfile(user);
     }
 
+    // get house invitations
+    @Get('house-invitations')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user)
+    @ResponseMessage("House invitations fetched successfully")
+    async getHouseInvitations(
+        @CurrentUser() user: IFullUser
+    ) {
+        return await this.usersService.getHouseInvitations(user);
+    }
+
     @Put('accept-invitation/:house')
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user)
