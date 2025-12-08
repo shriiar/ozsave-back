@@ -18,15 +18,22 @@ export class UsersService {
 	) { }
 
 	// get current user profile
-	async getProfile(user: IFullUser) {
-		const populatedUser = await this.userModel
-		.findById(user._id)
-		.select("-password")
-		.populate("house")   // THIS gives you the full house object
-		.lean();
-	
-	  return populatedUser;
-	}
+// users.service.ts
+async getProfile(user: IFullUser) {
+	const populatedUser = await this.userModel
+	  .findById(user._id)
+	  .select("-password")
+	  .populate({
+		path: "house",
+		populate: {
+		  path: "members",
+		  select: "name email", // add whatever else you need
+		},
+	  })
+	  .lean();
+  
+	return populatedUser;
+  }
 
 	// get house invitations
 	async getHouseInvitations(user: IUser) {
