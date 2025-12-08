@@ -13,6 +13,7 @@ import { BalanceModule } from './modules/balance/balance.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { VerificationModule } from './modules/verification/verification.module';
 import { EmailModule } from './modules/email/email.module';
+import { BillingModule } from './modules/billing/billing.module';
 
 @Module({
 	imports: [
@@ -31,6 +32,7 @@ import { EmailModule } from './modules/email/email.module';
 		BalanceModule,
 		AnalyticsModule,
 		EmailModule,
+		BillingModule,
 	],
 	controllers: [],
 	providers: [Logger],
