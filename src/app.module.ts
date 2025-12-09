@@ -14,9 +14,12 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { VerificationModule } from './modules/verification/verification.module';
 import { EmailModule } from './modules/email/email.module';
 import { BillingModule } from './modules/billing/billing.module';
+import { ScheduleModule } from '@nestjs/schedule';
+import { CronModule } from './modules/cron/cron.module';
 
 @Module({
 	imports: [
+		ScheduleModule.forRoot(),
 		ConfigModule.forRoot({
 			envFilePath: selectEnv(),
 			isGlobal: true,
@@ -33,6 +36,7 @@ import { BillingModule } from './modules/billing/billing.module';
 		AnalyticsModule,
 		EmailModule,
 		BillingModule,
+		CronModule,
 	],
 	controllers: [],
 	providers: [Logger],
