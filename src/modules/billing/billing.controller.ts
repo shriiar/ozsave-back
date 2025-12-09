@@ -69,56 +69,56 @@ import {
         sortOrder,
       };
   
-    //   return this.billingService.getBillings(pageNumber, rowsPerPage, filter, user);
+      return this.billingService.getBillings(pageNumber, rowsPerPage, filter, user);
     }
   
-    // /**
-    //  * GET /billing/billing/:billingId
-    //  * Full single billing (for edit view etc).
-    //  */
-    // @Get('billing/:billingId')
-    // @UseGuards(RolesGuard)
-    // @Roles(USER_ROLE.user, USER_ROLE.admin)
-    // @ResponseMessage('Billing details fetched successfully')
-    // async getSingleBilling(
-    //   @Param('billingId', ValidateMongoId) billingId: string,
-    //   @CurrentUser() user: IUser,
-    // ) {
-    //   return this.billingService.getSingleBilling(billingId, user);
-    // }
+    /**
+     * GET /billing/billing/:billingId
+     * Full single billing (for edit view etc).
+     */
+    @Get('billing/:billingId')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage('Billing details fetched successfully')
+    async getSingleBilling(
+      @Param('billingId', ValidateMongoId) billingId: string,
+      @CurrentUser() user: IUser,
+    ) {
+      return this.billingService.getSingleBilling(billingId, user);
+    }
   
-    // /**
-    //  * POST /billing/add
-    //  * Create a new recurring billing entry.
-    //  */
-    // @Post('add')
-    // @UseGuards(RolesGuard)
-    // @Roles(USER_ROLE.user, USER_ROLE.admin)
-    // @ApiBody({ type: AddBillingDto })
-    // @ResponseMessage('Billing created successfully')
-    // async addBilling(
-    //   @Body() body: AddBillingDto,
-    //   @CurrentUser() user: IUser,
-    // ) {
-    //   return this.billingService.addBilling(body, user);
-    // }
+    /**
+     * POST /billing/add
+     * Create a new recurring billing entry.
+     */
+    @Post('add')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ApiBody({ type: AddBillingDto })
+    @ResponseMessage('Billing created successfully')
+    async addBilling(
+      @Body() body: AddBillingDto,
+      @CurrentUser() user: IUser,
+    ) {
+      return this.billingService.addBilling(body, user);
+    }
   
     // /**
     //  * PUT /billing/edit/:billingId
     //  * Edit billing meta (amount, frequency, dates, sharedBy, etc).
     //  */
-    // @Put('edit/:billingId')
-    // @UseGuards(RolesGuard)
-    // @Roles(USER_ROLE.user, USER_ROLE.admin)
-    // @ApiBody({ type: EditBillingDto })
-    // @ResponseMessage('Billing updated successfully')
-    // async editBilling(
-    //   @Param('billingId', ValidateMongoId) billingId: string,
-    //   @Body() body: EditBillingDto,
-    //   @CurrentUser() user: IUser,
-    // ) {
-    //   return this.billingService.editBilling(billingId, body, user);
-    // }
+    @Put('edit/:billingId')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ApiBody({ type: EditBillingDto })
+    @ResponseMessage('Billing updated successfully')
+    async editBilling(
+      @Param('billingId', ValidateMongoId) billingId: string,
+      @Body() body: EditBillingDto,
+      @CurrentUser() user: IUser,
+    ) {
+      return this.billingService.editBilling(billingId, body, user);
+    }
   
     // /**
     //  * DELETE /billing/delete/:billingId

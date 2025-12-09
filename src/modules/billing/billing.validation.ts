@@ -137,88 +137,75 @@ export class AddBillingDto {
  * All fields optional – only send what you want to change.
  */
 export class EditBillingDto {
-    @ApiProperty({ example: 'iCloud Storage 2TB', required: false })
+    @ApiProperty({ example: 'Netflix 4K', required: false })
     @IsOptional()
     @IsString({ message: 'Billing name must be a string' })
     @MinLength(3, { message: 'Billing name must be at least 3 characters long' })
     @MaxLength(20, { message: 'Billing name must be at most 20 characters long' })
     name?: string;
-
-    @ApiProperty({ example: 3.99, required: false })
+  
+    @ApiProperty({ example: 19.99, required: false })
     @IsOptional()
     @IsNumber({}, { message: 'Amount must be a number' })
     @Min(0.01, { message: 'Amount must be greater than 0' })
     amount?: number;
-
+  
     @ApiProperty({
-        example: BillingFrequency.yearly,
-        enum: BillingFrequency,
-        required: false,
+      example: BillingFrequency.monthly,
+      enum: BillingFrequency,
+      required: false,
     })
     @IsOptional()
     @IsEnum(BillingFrequency, {
-        message: 'Frequency must be one of: weekly, monthly, yearly',
+      message: 'Frequency must be one of: weekly, monthly, yearly',
     })
     frequency?: BillingFrequency;
-
+  
     @ApiProperty({
-        example: '2025-12-01T00:00:00.000Z',
-        required: false,
-    })
-    @IsOptional()
-    @IsString({ message: 'startDate must be a valid date string' })
-    startDate?: string;
-
-    @ApiProperty({
-        example: '2027-12-01T00:00:00.000Z',
-        required: false,
+      example: '2025-12-31',
+      required: false,
+      description: 'Optional end date in YYYY-MM-DD (or ISO) format',
     })
     @IsOptional()
     @IsString({ message: 'endDate must be a valid date string' })
-    endDate?: string;
-
-    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04', required: false })
-    @IsOptional()
-    @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
-    paidBy?: string | Types.ObjectId;
-
+    endDate?: string | null;
+  
     @ApiProperty({
-        example: ['67f8f074d8a2b96fbcf69c04', '684e997c12adca8d67558b6a'],
-        description: 'Users sharing this billing charge',
-        required: false,
-    })
-    @IsOptional()
-    @IsArray({ message: 'sharedBy must be an array' })
-    @ArrayMinSize(1, {
-        message: 'At least one user must be included in sharedBy',
-    })
-    @IsMongoId({
-        each: true,
-        message: 'Each ID in sharedBy must be a valid Mongo ID',
-    })
-    sharedBy?: (string | Types.ObjectId)[];
-
-    @ApiProperty({ type: [BillingFileDto], required: false })
-    @IsOptional()
-    @IsArray({ message: 'Files must be an array' })
-    @ValidateNested({ each: true })
-    @Type(() => BillingFileDto)
-    files?: BillingFileDto[];
-
-    @ApiProperty({
-        example: 'Shared Netflix subscription with housemates',
-        required: false,
-    })
-    @IsOptional()
-    @IsString({ message: 'Notes must be a string' })
-    notes?: string;
-
-    @ApiProperty({
-        example: false,
-        required: false,
-        description: 'Pause or resume this billing entry',
+      example: true,
+      required: false,
+      description: 'Set to false to pause the subscription',
     })
     @IsOptional()
     @IsBoolean({ message: 'isActive must be a boolean value' })
     isActive?: boolean;
-}
+  
+    @ApiProperty({
+      example: '67f8f074d8a2b96fbcf69c04',
+      required: false,
+    })
+    @IsOptional()
+    @IsMongoId({ message: 'paidBy must be a valid Mongo ID' })
+    paidBy?: string | Types.ObjectId;
+  
+    @ApiProperty({
+      example: ['67f8f074d8a2b96fbcf69c04', '684e997c12adca8d67558b6a'],
+      required: false,
+      description: 'Users sharing this billing going forward',
+    })
+    @IsOptional()
+    @IsArray({ message: 'sharedBy must be an array' })
+    @ArrayMinSize(1, { message: 'At least one user must be included in sharedBy' })
+    @IsMongoId({
+      each: true,
+      message: 'Each ID in sharedBy must be a valid Mongo ID',
+    })
+    sharedBy?: (string | Types.ObjectId)[];
+  
+    @ApiProperty({
+      example: 'Shared internet for flat',
+      required: false,
+    })
+    @IsOptional()
+    @IsString({ message: 'Notes must be a string' })
+    notes?: string;
+  }

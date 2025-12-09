@@ -1,22 +1,17 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import mongoose, { Document, Types } from 'mongoose';
+import { BillingFrequency } from './billing.interface';
 
 export type BillingDocument = Billing & Document;
 
 @Schema({ timestamps: false, _id: false })
 export class File {
-    @Prop({ type: String, required: true }) id: string;
-    @Prop({ type: String, required: true }) name: string;
-    @Prop({ type: String, required: true }) mimeType: string;
-    @Prop({ type: Number, required: true }) size: number;
+  @Prop({ type: String, required: true }) id: string;
+  @Prop({ type: String, required: true }) name: string;
+  @Prop({ type: String, required: true }) mimeType: string;
+  @Prop({ type: Number, required: true }) size: number;
 }
 const FileSchema = SchemaFactory.createForClass(File);
-
-export enum BillingFrequency {
-  weekly = 'weekly',
-  monthly = 'monthly',
-  yearly = 'yearly',
-}
 
 @Schema({ timestamps: true, autoIndex: true })
 export class Billing {
@@ -49,6 +44,33 @@ export class Billing {
   startDate: Date;
 
   /**
+   * Day of month anchor for monthly and yearly billing.
+   * Example: startDate = 2025-01-31 => anchorDayOfMonth = 31
+   */
+  @Prop({
+    type: Number,
+    required: true,
+    min: 1,
+    max: 31,
+  })
+  anchorDayOfMonth: number;
+
+  /**
+   * Month anchor for yearly billing.
+   * Example: startDate = 2025-02-29 => anchorMonth = 2, anchorDayOfMonth = 29
+   * For weekly and monthly it is not needed.
+   */
+  @Prop({
+    type: Number,
+    min: 1,
+    max: 12,
+    required: function (this: Billing) {
+      return this.frequency === BillingFrequency.yearly;
+    },
+  })
+  anchorMonth?: number | null;
+
+  /**
    * Next time cron should generate a Cost from this Billing.
    */
   @Prop({ type: Date, required: true })
@@ -67,7 +89,7 @@ export class Billing {
   endDate: Date | null;
 
   /**
-   * Active flag so user can “pause” the subscription
+   * Active flag so user can pause the subscription
    * without deleting it.
    */
   @Prop({ type: Boolean, default: true })
