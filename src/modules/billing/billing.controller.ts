@@ -124,14 +124,14 @@ import {
     //  * DELETE /billing/delete/:billingId
     //  * Hard delete the billing entry (cron will no longer process it).
     //  */
-    // @Delete('delete/:billingId')
-    // @UseGuards(RolesGuard)
-    // @Roles(USER_ROLE.user, USER_ROLE.admin)
-    // @ResponseMessage('Billing deleted successfully')
-    // async deleteBilling(
-    //   @Param('billingId', ValidateMongoId) billingId: string,
-    //   @CurrentUser() user: IUser,
-    // ) {
-    //   return this.billingService.deleteBilling(billingId, user);
-    // }
+    @Delete('delete/:billingId')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage('Billing deleted successfully')
+    async deleteBilling(
+      @Param('billingId', ValidateMongoId) billingId: string,
+      @CurrentUser() user: IUser,
+    ) {
+      return this.billingService.deleteBilling(billingId, user);
+    }
   }

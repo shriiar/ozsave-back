@@ -703,4 +703,19 @@ export class BillingService {
             session.endSession();
         }
     }
+
+    async deleteBilling(billingId: string, user: IUser) {
+        const houseId = new Types.ObjectId(user.house);
+      
+        const deleted = await this.billingModel.findOneAndDelete({
+          _id: new Types.ObjectId(billingId),
+          house: houseId,
+        });
+      
+        if (!deleted) {
+          throw new Error("Invalid request");
+        }
+      
+        return;
+      }
 }
