@@ -638,8 +638,12 @@ export class BillingService {
                 );
             }
 
+            const sanitizedBody: EditBillingDto = { ...body };
+            delete (sanitizedBody as any).startDate;
+            delete (sanitizedBody as any).frequency;
+
             // 3) build minimal update object from DTO (same pattern as editCost)
-            const updateDto: any = this.commonService.buildUpdateFields<EditBillingDto>(body, billing as any,);
+            const updateDto: any = this.commonService.buildUpdateFields<EditBillingDto>(sanitizedBody, billing as any);
 
             if (!updateDto) {
                 throw new Error('No fields to update');
@@ -691,6 +695,8 @@ export class BillingService {
                 updatedBy: currentUserId,
                 updatedAt: new Date(),
             });
+            console.log(updateDto);
+            return;
 
             await billing.save({ session });
             await session.commitTransaction();
@@ -706,16 +712,16 @@ export class BillingService {
 
     async deleteBilling(billingId: string, user: IUser) {
         const houseId = new Types.ObjectId(user.house);
-      
+
         const deleted = await this.billingModel.findOneAndDelete({
-          _id: new Types.ObjectId(billingId),
-          house: houseId,
+            _id: new Types.ObjectId(billingId),
+            house: houseId,
         });
-      
+
         if (!deleted) {
-          throw new Error("Invalid request");
+            throw new Error("Invalid request");
         }
-      
+
         return;
-      }
+    }
 }

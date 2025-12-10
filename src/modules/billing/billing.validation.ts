@@ -151,17 +151,6 @@ export class EditBillingDto {
     amount?: number;
   
     @ApiProperty({
-      example: BillingFrequency.monthly,
-      enum: BillingFrequency,
-      required: false,
-    })
-    @IsOptional()
-    @IsEnum(BillingFrequency, {
-      message: 'Frequency must be one of: weekly, monthly, yearly',
-    })
-    frequency?: BillingFrequency;
-  
-    @ApiProperty({
       example: '2025-12-31',
       required: false,
       description: 'Optional end date in YYYY-MM-DD (or ISO) format',
