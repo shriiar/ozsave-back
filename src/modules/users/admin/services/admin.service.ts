@@ -17,24 +17,58 @@ export class AdminService {
     ) { }
 
     // search user by name or email
-    async searchUserByNameOrEmail(search: string): Promise<Partial<User>[]> {
+    async searchUserByNameOrEmail(search: string, admin: IUser): Promise<Partial<User>[]> {
+        if (!admin.house) {
+          throw new Error("Invalid request");
+        }
+      
+        const houseId = new Types.ObjectId(admin.house);
+      
         const res = await this.userModel.find(
-            {
-                role: 'user',
-                $or: [
-                    { name: { $regex: search, $options: 'i' } },
-                    { email: { $regex: search, $options: 'i' } }
-                ]
-            },
-            {
-                name: 1,
-                email: 1,
-                house: 1,
-                _id: 1,
-            }
-        );
+          {
+            role: 'user',
+      
+            // Don't show the admin themselves
+            _id: { $ne: new Types.ObjectId(admin._id) },
+      
+            // Must match name OR email
+            $or: [
+              { name: { $regex: search, $options: 'i' } },
+              { email: { $regex: search, $options: 'i' } }
+            ],
+      
+            // User must NOT already belong to this house
+            house: { $ne: houseId },
+      
+            // User must NOT already be invited to this house
+            houseInvitations: { $ne: houseId }
+          },
+          {
+            name: 1,
+            email: 1,
+            house: 1,
+            _id: 1,
+          }
+        ).lean();
+      
         return res;
-    }
+      }
+    
+    // get invited users
+    async getInvitedUsers(user: IUser) {
+        if (!user.house) {
+          throw new Error("Invalid request");
+        }
+      
+        const houseId = new Types.ObjectId(user.house);
+      
+        const users = await this.userModel
+          .find({ houseInvitations: houseId })
+          .select("name email")
+          .lean();
+      
+        return users;
+      }
 
     // send house invitation
     async sendHouseInvitation(userId: string, user: IUser) {
@@ -316,6 +350,10 @@ export class AdminService {
             // COLLECTIONS.itemCosts,
             COLLECTIONS.costs,
             COLLECTIONS.balances,
+            COLLECTIONS.houses,
+            COLLECTIONS.users,
+            COLLECTIONS.verifications,
+            COLLECTIONS.Analytics
         ];
 
         const { MongoClient } = require('mongodb');

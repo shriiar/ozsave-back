@@ -1,5 +1,3 @@
-import { single } from "rxjs"
-
 export const COLLECTIONS = {
 	users: 'users',
 	houses: 'houses',
@@ -9,6 +7,8 @@ export const COLLECTIONS = {
 	singleCosts: 'singlecosts',
 	itemCosts: 'itemcosts',
 	totalCosts: 'totalcosts',
+	verifications: 'verifications',
+	Analytics: 'analytics',
 }
 
 export const REFERENCE = {
@@ -21,4 +21,6 @@ export const REFERENCE = {
 	singleCost: 'singleCost',
 	itemCost: 'itemCost',
 	totalCost: 'totalCost',
+	verification: 'verification',
+	analytics: 'analytics',
 }

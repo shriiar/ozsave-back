@@ -12,9 +12,23 @@ async function bootstrap() {
 	const conf = await app.resolve<ConfigService>(ConfigService);
 
 	const prefix = conf.get(EnvVariables.APP_PREFIX, 'api');
+	app.setGlobalPrefix(prefix);
 	const port = process.env.PORT || conf.get(EnvVariables.APP_PORT, '3000');
 	const host = conf.get(EnvVariables.APP_HOST, '0.0.0.0');
 	const env = conf.get(EnvVariables.NODE_ENV, 'prod');
+
+	// app.useGlobalPipes(
+	// 	new ValidationPipe({
+	// 		stopAtFirstError: true,
+	// 		transform: true,
+	// 		transformOptions: {
+	// 			enableImplicitConversion: true,
+	// 		},
+	// 		exceptionFactory: (errors: ValidationError[]) => {
+	// 			return new BadRequestException(errors);
+	// 		},
+	// 	})
+	// );
 
 	app.useGlobalPipes(
 		new ValidationPipe({
@@ -24,9 +38,23 @@ async function bootstrap() {
 				enableImplicitConversion: true,
 			},
 			exceptionFactory: (errors: ValidationError[]) => {
-				return new BadRequestException(errors);
+				const formatted = errors.map(err => ({
+					property: err.property,
+					value: err.value,
+					constraints: err.constraints,
+				}));
+
+				console.error(
+					'Validation failed:',
+					JSON.stringify(formatted, null, 2),
+				);
+
+				return new BadRequestException({
+					message: 'Validation failed',
+					errors: formatted,
+				});
 			},
-		})
+		}),
 	);
 
 	app.setGlobalPrefix(prefix);

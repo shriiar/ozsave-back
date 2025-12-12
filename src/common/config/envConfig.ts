@@ -17,4 +17,9 @@ export default <() => Record<EnvVariables, string | number>>(() => ({
 	BCRYPT_SALT_ROUNDS: Number(process.env.BCRYPT_SALT_ROUNDS) || 10,
 
 	OPENAI_KEY: process.env.OPENAI_KEY,
+
+	BREVO_API_KEY: process.env.BREVO_API_KEY,
+	BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL,
+	BREVO_SENDER_NAME: process.env.BREVO_SENDER_NAME,
+	BREVO_VERIFICATION_TEMPLATE_ID: process.env.BREVO_VERIFICATION_TEMPLATE_ID,
 }));

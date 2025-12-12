@@ -32,6 +32,9 @@ export class User {
 	@Prop({ required: true, unique: true, trim: true, lowercase: true })
 	email: string;
 
+	@Prop({ required: true, minlength: 6 })
+	password: string;
+
 	@Prop({
 		required: false,
 		enum: {
@@ -60,6 +63,9 @@ export class User {
 		ref: 'House',
 	})
 	houseInvitations: mongoose.Types.ObjectId[];
+
+	@Prop({ required: true, default: false })
+	isVerified: boolean;
 
 	createdAt: Date;
 	updatedAt: Date;

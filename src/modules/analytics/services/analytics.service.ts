@@ -4,6 +4,7 @@ import mongoose, { ClientSession, Model, Types } from 'mongoose';
 import * as moment from 'moment-timezone';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { Analytics } from '../analytics.model';
+import { IUser } from 'src/modules/users/user/users.interface';
 
 type IdLike = Types.ObjectId | string;
 
@@ -27,12 +28,22 @@ interface DeleteInput {
   date: Date | string | number;
 }
 
+type SevenDayPoint = { dayKey: string; amount: number }; // dollars
+type SevenDayResponse = {
+  house: string;
+  from: string; // YYYY-MM-DD
+  to: string;   // YYYY-MM-DD
+  days: SevenDayPoint[];
+  total: number; // dollars
+};
+
 @Injectable()
 export class AnalyticsService {
+
   constructor(
     @InjectModel(Analytics.name) private readonly analyticsModel: Model<Analytics>,
     @InjectConnection() private readonly connection: mongoose.Connection,
-  ) {}
+  ) { }
 
   async onAdd(input: AddInput, session?: ClientSession) {
     await this.applyDelta({
@@ -98,8 +109,6 @@ export class AnalyticsService {
       session,
     });
   }
-
-  // ===== internals =====
 
   private toId(v: IdLike): Types.ObjectId {
     return v instanceof Types.ObjectId ? v : new Types.ObjectId(v);
@@ -167,5 +176,64 @@ export class AnalyticsService {
     if (allZero) {
       await this.analyticsModel.deleteOne({ house: houseId, dayKey }).session(session ?? null);
     }
+  }
+
+  private dayKeyOf(d: Date | string): string {
+    return moment.tz(d, DEFAULT_TIMEZONE).startOf('day').format('YYYY-MM-DD');
+  }
+
+  private buildSevenKeys(start: moment.Moment): string[] {
+    const keys: string[] = [];
+    for (let i = 0; i < 7; i++) keys.push(start.clone().add(i, 'day').format('YYYY-MM-DD'));
+    return keys;
+  }
+
+  async get7DaysAnalytics(from: Date, to: Date, user: IUser): Promise<SevenDayResponse> {
+    // Normalize to your app timezone (bucket at local midnight)
+    const start = moment.tz(from, DEFAULT_TIMEZONE).startOf('day');
+    const end = moment.tz(to, DEFAULT_TIMEZONE).startOf('day');
+
+    // Enforce exactly 7 calendar days inclusive: end must equal start + 6 days
+    if (!end.isSame(start.clone().add(6, 'days'), 'day')) {
+      throw new Error('Range must be exactly 7 calendar days (inclusive).');
+    }
+
+    const dayKeys = this.buildSevenKeys(start);
+    const houseId = new Types.ObjectId(user.house);
+    const payerKey = new Types.ObjectId(user._id).toString();
+
+    // Fetch only the 7 buckets for this house
+    const docs = await this.analyticsModel
+      .find({ house: houseId, dayKey: { $in: dayKeys } })
+      .select({ dayKey: 1, paidBy: 1 })
+      .lean();
+
+    // Build a map dayKey -> cents paid by this user
+    const centsByDay = new Map<string, number>();
+    for (const d of docs) {
+      // paidBy is a Map<string, number> (cents) on the schema; when lean() it may be a plain object.
+      const asObj: Record<string, number> =
+        d.paidBy instanceof Map ? Object.fromEntries(d.paidBy as any) : (d.paidBy || {});
+      const cents = asObj[payerKey] ?? 0;
+      centsByDay.set(d.dayKey, cents);
+    }
+
+    // Fill missing days with 0 and convert to dollars (2dp)
+    const days: SevenDayPoint[] = dayKeys.map(k => ({
+      dayKey: k,
+      amount: Number(((centsByDay.get(k) ?? 0) / 100).toFixed(2)),
+    }));
+
+    const total = Number(
+      (days.reduce((sum, p) => sum + p.amount, 0)).toFixed(2)
+    );
+
+    return {
+      house: houseId.toString(),
+      from: dayKeys[0],
+      to: dayKeys[6],
+      days,
+      total,
+    };
   }
 }

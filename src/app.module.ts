@@ -11,22 +11,32 @@ import { AdminModule } from './modules/users/admin/admin.module';
 import { CostModule } from './modules/cost/cost.module';
 import { BalanceModule } from './modules/balance/balance.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
+import { VerificationModule } from './modules/verification/verification.module';
+import { EmailModule } from './modules/email/email.module';
+import { BillingModule } from './modules/billing/billing.module';
+import { ScheduleModule } from '@nestjs/schedule';
+import { CronModule } from './modules/cron/cron.module';
 
 @Module({
 	imports: [
+		ScheduleModule.forRoot(),
 		ConfigModule.forRoot({
 			envFilePath: selectEnv(),
 			isGlobal: true,
 			load: [envConfig],
 		}),
 		DatabaseModule,
-		UsersModule,
 		AuthModule,
+		VerificationModule,
+		UsersModule,
 		HouseModule,
 		AdminModule,
 		CostModule,
 		BalanceModule,
 		AnalyticsModule,
+		EmailModule,
+		BillingModule,
+		CronModule,
 	],
 	controllers: [],
 	providers: [Logger],

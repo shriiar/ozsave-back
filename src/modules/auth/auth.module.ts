@@ -1,4 +1,4 @@
-import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { forwardRef, MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { AuthController } from './auth.controller';
 import { AuthService } from './services/auth.service';
 import { JwtModule } from '@nestjs/jwt';
@@ -8,6 +8,8 @@ import { PassportModule } from '@nestjs/passport';
 import { UsersModule } from '../users/user/users.module';
 import { EnvVariables } from 'src/common/config/envConsts';
 import { DatabaseModule } from 'src/common/database/database.module';
+import { VerificationModule } from '../verification/verification.module';
+import { EmailModule } from '../email/email.module';
 
 @Module({
 	imports: [
@@ -15,6 +17,9 @@ import { DatabaseModule } from 'src/common/database/database.module';
 		UsersModule,
 		ConfigModule,
 		DatabaseModule,
+		VerificationModule,
+		EmailModule,
+
 		JwtModule.registerAsync({
 			imports: [ConfigModule],
 			useFactory: async (configService: ConfigService) => {
@@ -30,6 +35,7 @@ import { DatabaseModule } from 'src/common/database/database.module';
 	],
 	controllers: [AuthController],
 	providers: [AuthService, JwtStrategy],
+	exports: [AuthService],
 })
 
 export class AuthModule { }

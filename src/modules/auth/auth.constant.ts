@@ -6,14 +6,20 @@ export const AUTH_ERROR_CAUSE = {
     USER_BLOCKED: 'USER_BLOCKED',
     USER_DELETED: 'USER_DELETED',
     NOT_ALLOWED: 'NOT_ALLOWED',
+    EMAIL_ALREADY_EXISTS: 'EMAIL_ALREADY_EXISTS',
 }
 
 
 // Used on service level (business logic)
 export const AUTH_ERROR_MESSAGES = {
+
+    SIGNUP: {
+        EMAIL_ALREADY_EXISTS: 'Email already exists. Please use a different email.',
+    },
+
     // Login error messages for both email and social login/register
     LOGIN: {
-        USER_NOT_FOUND: 'You are not registered yet.',
+        USER_NOT_FOUND: 'Invalid email or password',
         USER_DELETED: 'Your account has been deleted. Please contact support.',
         USER_BLOCKED: 'Your account has been blocked. Please contact support.',
         INVALID_CREDENTIALS: 'You have entered an invalid email or password',
@@ -37,8 +43,9 @@ export const AUTH_ERROR_MESSAGES = {
 // Used on controller level (response messages)
 export const AUTH_SUCCESS_MESSAGES = {
     LOGIN: 'You have successfully logged in.',
-    REGISTER: 'You have successfully registered.',
+    REGISTER: 'You have successfully registered. Please verify your email to activate your account.',
     CHANGE_PASSWORD: 'You have successfully changed your password.',
     FORGOT_PASSWORD: 'A verification code has been sent to your email.',
     RESET_PASSWORD: 'You have successfully reset your password.',
+
 }
