@@ -14,6 +14,11 @@ export interface IUser {
 
 	role?: string;
 	imageUrl?: string;
+
+	// ---- Banking (Basiq) link ----
+	basiqUserId?: string | null;
+	basiqLinkedAt?: Date | null;
+	basiqStatus?: 'not_linked' | 'pending' | 'linked' | 'error';
 }
 
 export interface IFullUser extends IUser {

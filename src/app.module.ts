@@ -16,6 +16,7 @@ import { EmailModule } from './modules/email/email.module';
 import { BillingModule } from './modules/billing/billing.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { CronModule } from './modules/cron/cron.module';
+import { BankingModule } from './modules/banking/banking.module';
 
 @Module({
 	imports: [
@@ -37,6 +38,7 @@ import { CronModule } from './modules/cron/cron.module';
 		EmailModule,
 		BillingModule,
 		CronModule,
+		BankingModule,
 	],
 	controllers: [],
 	providers: [Logger],
