@@ -27,7 +27,7 @@ export class IncomeService {
         limit = limit || 10;
         const skip = (page - 1) * limit;
 
-        let { name, status, from, to, sortBy, sortOrder } = filter;
+        let { name, source, from, to, sortBy, sortOrder } = filter;
 
         // Parse dates in user timezone (same as costs)
         if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
@@ -42,7 +42,7 @@ export class IncomeService {
         if (from) searchCond.push({ date: { $gte: from } });
         if (to) searchCond.push({ date: { $lte: to } });
 
-        if (status) searchCond.push({ status });
+        if (source) searchCond.push({ source });
 
         if (name) {
             searchCond.push({
@@ -70,6 +70,7 @@ export class IncomeService {
                     name: 1,
                     date: 1,
                     status: 1,
+                    source: 1,
                     amountCents: 1,
                     amount: { $round: [{ $divide: ['$amountCents', 100] }, 2] },
                 },
@@ -135,6 +136,7 @@ export class IncomeService {
                     name: 1,
                     date: 1,
                     status: 1,
+                    source: 1,
                     notes: 1,
                     amountCents: 1,
                     amount: {

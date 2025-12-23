@@ -25,7 +25,7 @@ export class IncomeController {
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
     @ApiQuery({ name: 'name', required: false })
-    @ApiQuery({ name: 'status', required: false })
+    @ApiQuery({ name: 'source', required: false })
     @ApiQuery({ name: 'from', required: false })
     @ApiQuery({ name: 'to', required: false })
     @ApiQuery({ name: 'sortBy', required: false })
@@ -34,14 +34,14 @@ export class IncomeController {
         @Query('page') pageNumber: number,
         @Query('limit') rowsPerPage: number,
         @Query('name') name: string,
-        @Query('status') status: string,
+        @Query('source') source: string,
         @Query('from') from: Date,
         @Query('to') to: Date,
         @Query('sortBy') sortBy: string,
         @Query('sortOrder') sortOrder: number,
         @CurrentUser() user: IUser,
     ) {
-        const filter = { name, status, from, to, sortBy, sortOrder };
+        const filter = { name, source, from, to, sortBy, sortOrder };
         return await this.incomeService.getIncomes(pageNumber, rowsPerPage, filter, user);
     }
 
