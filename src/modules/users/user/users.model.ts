@@ -54,19 +54,19 @@ export class User {
 	@Prop({ required: true, default: false })
 	isVerified: boolean;
 
-	// ---- Banking (Basiq) link ----
-	@Prop({ required: false, default: null })
-	basiqUserId?: string | null;
+	// // ---- Banking (Basiq) link ----
+	// @Prop({ required: false, default: null })
+	// basiqUserId?: string | null;
 
-	@Prop({ required: false, default: null })
-	basiqLinkedAt?: Date | null;
+	// @Prop({ required: false, default: null })
+	// basiqLinkedAt?: Date | null;
 
-	@Prop({
-		required: false,
-		default: 'not_linked',
-		enum: ['not_linked', 'pending', 'linked', 'error'],
-	})
-	basiqStatus?: 'not_linked' | 'pending' | 'linked' | 'error';
+	// @Prop({
+	// 	required: false,
+	// 	default: 'not_linked',
+	// 	enum: ['not_linked', 'pending', 'linked', 'error'],
+	// })
+	// basiqStatus?: 'not_linked' | 'pending' | 'linked' | 'error';
 
 	createdAt: Date;
 	updatedAt: Date;

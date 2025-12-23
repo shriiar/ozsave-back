@@ -131,6 +131,8 @@ export class AddCostDto {
 export class EditCostDto {
     @ApiProperty({ example: 'Milk', required: false })
     @IsString({ message: 'Item name must be a string' })
+    @MinLength(3)
+    @MaxLength(30)
     @IsOptional()
     name: string;
 

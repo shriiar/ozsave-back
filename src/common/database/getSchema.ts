@@ -6,6 +6,7 @@ import { BalanceSchema } from "src/modules/balance/balance.model";
 import { AnalyticsSchema } from "src/modules/analytics/analytics.model";
 import { VerificationSchema } from "src/modules/verification/verification.model";
 import { BillingSchema } from "src/modules/billing/billing.model";
+import { IncomeSchema } from "src/modules/income/income.model";
 
 const models = {
 	'User': {
@@ -21,6 +22,11 @@ const models = {
 	'Cost': {
 		name: 'Cost',
 		schema: CostSchema
+	},
+
+	'Income': {
+		name: 'Income',
+		schema: IncomeSchema
 	},
 
 	'Billing': {

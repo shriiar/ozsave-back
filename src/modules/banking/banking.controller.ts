@@ -9,42 +9,48 @@ import { IUser } from '../users/user/users.interface';
 import { BankingService } from './services/banking.service';
 import { CurrentUser } from 'src/common/decorators/user.decorator';
 
-class ConnectBankDto {
-    institutionId: string; // basiq institution id for CommBank (from basiq institutions list)
-    redirectUrl?: string;  // optional if you want basiq to redirect back to your frontend
-}
-
 @ApiTags('Banking')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(USER_ROLE.user, USER_ROLE.admin)
+@UseGuards(JwtAuthGuard)
 @Controller('banking')
 export class BankingController {
-    constructor(private readonly bankingService: BankingService) { }
+  constructor(private readonly bankingService: BankingService) { }
 
+  // @Get('connect')
+  // @UseGuards(RolesGuard)
+  // @Roles(USER_ROLE.user, USER_ROLE.admin)
+  // @ResponseMessage('Consent URL generated')
+  // connect(@CurrentUser() user: IUser) {
+  //   return this.bankingService.connectCommBank(user);
+  // }
 
-    @Get('connect')
-    @UseGuards(RolesGuard)
-    @Roles(USER_ROLE.user, USER_ROLE.admin)
-    @ResponseMessage('Consent URL generated')
-    async connect(
-      @CurrentUser() user: IUser
-    ) {
-      return await this.bankingService.connectCommBank(user);
-    }
+  // @Get('status')
+  // @UseGuards(RolesGuard)
+  // @Roles(USER_ROLE.user, USER_ROLE.admin)
+  // @ResponseMessage('Banking status')
+  // status(@CurrentUser() user: IUser) {
+  //   return this.bankingService.getBankingStatus(user);
+  // }
 
-    // @Get('status')
-    // @ResponseMessage('Banking status')
-    // async status(@GetUser() user: IUser) {
-    //     return this.bankingService.getBankingStatus(user);
-    // }
+  // @Post('refresh')
+  // @UseGuards(RolesGuard)
+  // @Roles(USER_ROLE.user, USER_ROLE.admin)
+  // @ResponseMessage('Banking refresh triggered')
+  // refresh(@CurrentUser() user: IUser) {
+  //   return this.bankingService.refreshBasiqConnections(user);
+  // }
 
-    // @Get('dev/basiq-token')
-    // @ResponseMessage('Basiq access token fetched successfully (dev only)')
-    // async devToken() {
-    //     const token = await this.bankingService.getBasiqAccessToken();
-    //     return {
-    //         access_token_preview: token.slice(0, 20) + '...',
-    //     };
-    // }
+  // @Get('accounts')
+  // @UseGuards(RolesGuard)
+  // @Roles(USER_ROLE.user, USER_ROLE.admin)
+  // getAccounts(@CurrentUser() user: IUser) {
+  //   return this.bankingService.getBasiqAccounts(user);
+  // }
+
+  // @Get('connections')
+  // @UseGuards(RolesGuard)
+  // @Roles(USER_ROLE.user, USER_ROLE.admin)
+  // getConnections(@CurrentUser() user: IUser) {
+  //   return this.bankingService.getBasiqConnections(user);
+  // }
 }
