@@ -218,7 +218,7 @@ export class CostService {
                 );
 
                 // analytics
-                await this.analyticsService.onAdd(
+                await this.analyticsService.onCostAdd(
                     {
                         house: newCost.house,
                         paidBy: newCost.paidBy,
@@ -311,7 +311,7 @@ export class CostService {
             await this.balanceService.applyForEdit(oldSnap, newSnap, session);
             await this.balanceService.compactHouseBalances(user.house, session);
 
-            await this.analyticsService.onEdit(
+            await this.analyticsService.onCostEdit(
                 { house: cost.house, old: oldSnap, next: newSnap },
                 session
             );
@@ -350,7 +350,7 @@ export class CostService {
             // compact after delete
             await this.balanceService.compactHouseBalances(user.house, session);
 
-            await this.analyticsService.onDelete(
+            await this.analyticsService.onCostDelete(
                 {
                     house: deleted.house,
                     paidBy: deleted.paidBy,

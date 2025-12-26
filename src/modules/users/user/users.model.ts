@@ -4,19 +4,6 @@ import * as bcrypt from 'bcrypt';
 
 export type UserDocument = User & Document;
 
-// house settings
-// @Schema({ timestamps: false, _id: false, versionKey: false })
-// export class HouseSettings {
-// 	@Prop({ required: false, default: false })
-// 	isInHouse: boolean;
-
-// 	@Prop({ required: false, default: null })
-// 	house: mongoose.Types.ObjectId;
-
-// 	@Prop({ required: false, default: [] })
-// 	houseMembers: mongoose.Types.ObjectId[];
-// }
-
 @Schema({ timestamps: true, autoIndex: true })
 export class User {
 
@@ -66,6 +53,20 @@ export class User {
 
 	@Prop({ required: true, default: false })
 	isVerified: boolean;
+
+	// // ---- Banking (Basiq) link ----
+	// @Prop({ required: false, default: null })
+	// basiqUserId?: string | null;
+
+	// @Prop({ required: false, default: null })
+	// basiqLinkedAt?: Date | null;
+
+	// @Prop({
+	// 	required: false,
+	// 	default: 'not_linked',
+	// 	enum: ['not_linked', 'pending', 'linked', 'error'],
+	// })
+	// basiqStatus?: 'not_linked' | 'pending' | 'linked' | 'error';
 
 	createdAt: Date;
 	updatedAt: Date;

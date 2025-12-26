@@ -22,4 +22,9 @@ export default <() => Record<EnvVariables, string | number>>(() => ({
 	BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL,
 	BREVO_SENDER_NAME: process.env.BREVO_SENDER_NAME,
 	BREVO_VERIFICATION_TEMPLATE_ID: process.env.BREVO_VERIFICATION_TEMPLATE_ID,
+
+	BASIQ_API_KEY: process.env.BASIQ_API_KEY,
+	BASIQ_BASE_URL: process.env.BASIQ_BASE_URL,
+	BASIQ_TOKEN_URL: process.env.BASIQ_TOKEN_URL,
+	BASIQ_VERSION: process.env.BASIQ_VERSION,
 }));

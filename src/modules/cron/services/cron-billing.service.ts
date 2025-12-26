@@ -116,7 +116,7 @@ export class CronBillingService {
             );
 
             // 3) Analytics
-            await this.analyticsService.onAdd(
+            await this.analyticsService.onCostAdd(
                 {
                     house: cost.house,
                     paidBy: cost.paidBy,

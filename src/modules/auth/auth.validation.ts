@@ -2,12 +2,12 @@ import { ApiProperty } from "@nestjs/swagger";
 import { IsEmail, IsLowercase, IsNotEmpty, IsString, IsStrongPassword, MaxLength, MinLength } from "class-validator";
 
 export class UserSignUpDto {
-    @ApiProperty({ example: 'fahim@gmail.com', required: true })
+    @ApiProperty({ example: 'fahimshriiar@gmail.com', required: true })
     @IsEmail({}, {message: 'Invalid email address'})
 	@IsLowercase({message: 'Email must be lowercase'})
     email: string;
 
-    @ApiProperty({ example: 'Aa12345', required: true })
+    @ApiProperty({ example: 'Aa123456', required: true })
     @IsStrongPassword({
         minLength: 6,
         minLowercase: 1,
@@ -23,12 +23,12 @@ export class UserSignUpDto {
 }
 
 export class UserLoginDto {
-    @ApiProperty({ example: 'fahim@gmail.com', required: true })
+    @ApiProperty({ example: 'fahimshriiar@gmail.com', required: true })
     @IsEmail({}, {message: 'Invalid email address'})
 	@IsLowercase({message: 'Email must be lowercase'})
     email: string;
 
-    @ApiProperty({ example: 'Aa12345', required: false })
+    @ApiProperty({ example: 'Aa123456', required: false })
     @IsString({ message: 'Password must be a string' })
     @IsNotEmpty({ message: 'Password is required' })
     password?: string;
