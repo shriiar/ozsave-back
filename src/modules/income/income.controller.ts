@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
 import { IncomeService } from './services/income.service';
@@ -76,5 +76,16 @@ export class IncomeController {
         @CurrentUser() user: IUser,
     ) {
         return this.incomeService.editIncome(id, dto, user);
+    }
+
+    @Delete('delete/:id')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage("Income deleted successfully")
+    async deleteIncome(
+        @Param('id') id: string,
+        @CurrentUser() user: IUser,
+    ) {
+        return this.incomeService.deleteIncome(id, user);
     }
 }

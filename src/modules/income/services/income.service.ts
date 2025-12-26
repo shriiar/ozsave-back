@@ -18,7 +18,7 @@ export class IncomeService {
         @InjectModel(Income.name) private readonly incomeModel: Model<Income>,
         @InjectConnection() private readonly connection: mongoose.Connection,
         // private readonly balanceService: BalanceService,
-        // private readonly analyticsService: AnalyticsService,
+        private readonly analyticsService: AnalyticsService,
         private readonly commonService: CommonService,
     ) { }
 
@@ -160,25 +160,54 @@ export class IncomeService {
             throw new BadRequestException('User has no house');
         }
 
-        const amountCents = Math.round(Number(body.amount.toFixed(2)) * 100);
+        const session = await this.connection.startSession();
 
-        const income = new this.incomeModel({
-            name: body.name,
-            amountCents,
-            date: body.date ? new Date(body.date) : new Date(),
-            source: body.source ?? 'manual',
-            status: body.status ?? 'confirmed',
-            tags: body.tags ?? [],
-            files: [],
-            notes: body.notes ?? null,
+        try {
+            session.startTransaction();
 
-            addedBy: user._id,
-            updatedBy: user._id,
-            house: user.house,
-        });
+            // cents calc (same style as costs)
+            const raw = Number(body.amount);
+            if (!Number.isFinite(raw)) {
+                throw new BadRequestException('Amount must be a valid number');
+            }
+            const amountCents = Math.round(Number(raw.toFixed(2)) * 100);
 
-        await income.save();
-        return income;
+            const income = new this.incomeModel({
+                name: body.name,
+                amountCents,
+                date: body.date ? new Date(body.date) : new Date(),
+                source: body.source ?? 'manual',
+                status: body.status ?? 'confirmed',
+                tags: body.tags ?? [],
+                files: [],
+                notes: body.notes ?? null,
+
+                addedBy: new Types.ObjectId(user._id),
+                updatedBy: new Types.ObjectId(user._id),
+                house: new Types.ObjectId(user.house),
+            });
+
+            await income.save({ session });
+
+            // analytics: income bucket
+            await this.analyticsService.onIncomeAdd(
+                {
+                    house: income.house,
+                    userId: income.addedBy,      // "receivedBy" is always current user
+                    amountCents: income.amountCents,
+                    date: income.date,
+                },
+                session,
+            );
+
+            await session.commitTransaction();
+            return income;
+        } catch (error) {
+            await session.abortTransaction();
+            throw error;
+        } finally {
+            session.endSession();
+        }
     }
 
     async editIncome(incomeId: string, body: EditIncomeDto, user: IUser) {
@@ -190,20 +219,18 @@ export class IncomeService {
             const income = await this.incomeModel.findOne({
                 _id: new Types.ObjectId(incomeId),
                 house: new Types.ObjectId(user.house),
-                addedBy: new Types.ObjectId(user._id), // HARD RULE
+                addedBy: new Types.ObjectId(user._id), // HARD RULE: can only edit own income
             }).session(session);
 
             if (!income) throw new BadRequestException('Invalid request');
 
-            // const oldSnap = {
-            //     house: new Types.ObjectId(income.house as any),
-            //     receivedBy: new Types.ObjectId(income.receivedBy as any),
-            //     amountCents: income.amountCents,
-            //     date: income.date,
-            //     status: income.status,
-            //     tags: income.tags,
-            //     name: income.name,
-            // };
+            // snapshot BEFORE changes for analytics
+            const oldSnap = {
+                house: new Types.ObjectId(income.house as any),
+                userId: new Types.ObjectId(income.addedBy as any),
+                amountCents: income.amountCents,
+                date: income.date,
+            };
 
             const updateDto: any = this.commonService.buildUpdateFields<EditIncomeDto>(
                 body,
@@ -211,9 +238,9 @@ export class IncomeService {
             );
             if (!updateDto) throw new BadRequestException('No fields to update');
 
-            // enforce cannot change addedBy/house even if client sends it
-            if(updateDto.addedBy) delete updateDto.addedBy;
-            if(updateDto.house) delete updateDto.house;
+            // never allow these from client
+            delete updateDto.addedBy;
+            delete updateDto.house;
 
             if (updateDto.amount != null) {
                 updateDto.amountCents = toCents(updateDto.amount);
@@ -227,21 +254,77 @@ export class IncomeService {
 
             await income.save({ session });
 
-            // const newSnap = {
-            //     house: new Types.ObjectId(income.house as any),
-            //     receivedBy: new Types.ObjectId(income.receivedBy as any),
-            //     amountCents: income.amountCents,
-            //     date: income.date,
-            //     status: income.status,
-            //     tags: income.tags,
-            //     name: income.name,
-            // };
+            // snapshot AFTER changes
+            const newSnap = {
+                house: new Types.ObjectId(income.house as any),
+                userId: new Types.ObjectId(income.addedBy as any),
+                amountCents: income.amountCents,
+                date: income.date,
+            };
 
-            // optional analytics hook (mirror your cost pattern)
-            // await this.analyticsService.onIncomeEdit({ house: income.house, old: oldSnap, next: newSnap }, session);
+            // analytics: let service decide if anything actually changed
+            await this.analyticsService.onIncomeEdit(
+                {
+                    house: income.house,
+                    old: oldSnap,
+                    next: newSnap,
+                },
+                session,
+            );
 
             await session.commitTransaction();
             return income;
+        } catch (error) {
+            await session.abortTransaction();
+            throw error;
+        } finally {
+            session.endSession();
+        }
+    }
+
+
+    async deleteIncome(incomeId: string, user: IUser) {
+        const session = await this.connection.startSession();
+
+        try {
+            session.startTransaction();
+
+            const income = await this.incomeModel.findOne({
+                _id: new Types.ObjectId(incomeId),
+                house: new Types.ObjectId(user.house),
+                addedBy: new Types.ObjectId(user._id), // only owner can delete
+            }).session(session);
+
+            if (!income) {
+                throw new BadRequestException('Invalid request');
+            }
+
+            // snapshot BEFORE delete for analytics
+            const snap = {
+                house: new Types.ObjectId(income.house as any),
+                userId: new Types.ObjectId(income.addedBy as any),
+                amountCents: income.amountCents,
+                date: income.date,
+            };
+
+            // actually delete the income
+            await income.deleteOne({ session });
+
+            // analytics: reverse this income
+            await this.analyticsService.onIncomeDelete(
+                {
+                    house: snap.house,
+                    userId: snap.userId,
+                    amountCents: snap.amountCents,
+                    date: snap.date,
+                },
+                session,
+            );
+
+            await session.commitTransaction();
+
+            // you can return whatever shape you prefer
+            return { deleted: true, id: incomeId };
         } catch (error) {
             await session.abortTransaction();
             throw error;
