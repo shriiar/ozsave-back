@@ -18,6 +18,9 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { CronModule } from './modules/cron/cron.module';
 import { BankingModule } from './modules/banking/banking.module';
 import { IncomeModule } from './modules/income/income.module';
+import { UserAnalyticsModule } from './modules/user-analytics/user-analytics.module';
+import { UserIncomeAnalyticsService } from './modules/user-analytics/services/user-income-analytics.service';
+import { UserCostAnalyticsService } from './modules/user-analytics/services/user-cost-analytics.service';
 
 @Module({
 	imports: [
@@ -41,9 +44,10 @@ import { IncomeModule } from './modules/income/income.module';
 		CronModule,
 		// BankingModule,
 		IncomeModule,
+		UserAnalyticsModule,
 	],
 	controllers: [],
-	providers: [Logger],
+	providers: [Logger, UserCostAnalyticsService],
 })
 export class AppModule implements NestModule {
 	configure(consumer: MiddlewareConsumer) {

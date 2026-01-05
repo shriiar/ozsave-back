@@ -481,7 +481,7 @@ export class AnalyticsService {
     const userId = this.toId(args.userId);
     const { dayKey, dayUtc } = this.dayParts(args.date);
     const key = userId.toString();
-
+  
     await this.analyticsModel.updateOne(
       { house: houseId, dayKey },
       {
@@ -489,10 +489,6 @@ export class AnalyticsService {
           house: houseId,
           day: dayUtc,
           dayKey,
-          'totals.cost.amountCents': 0,
-          'totals.cost.count': 0,
-          'totals.income.amountCents': 0,
-          'totals.income.count': 0,
         },
         $inc: {
           'totals.cost.amountCents': args.amountDelta,
@@ -502,7 +498,7 @@ export class AnalyticsService {
       },
       { upsert: true, session: args.session },
     );
-
+  
     await this.maybeCleanupZeroDay(houseId, dayKey, args.session);
   }
 
@@ -520,7 +516,7 @@ export class AnalyticsService {
     const userId = this.toId(args.userId);
     const { dayKey, dayUtc } = this.dayParts(args.date);
     const key = userId.toString();
-
+  
     await this.analyticsModel.updateOne(
       { house: houseId, dayKey },
       {
@@ -528,10 +524,6 @@ export class AnalyticsService {
           house: houseId,
           day: dayUtc,
           dayKey,
-          'totals.cost.amountCents': 0,
-          'totals.cost.count': 0,
-          'totals.income.amountCents': 0,
-          'totals.income.count': 0,
         },
         $inc: {
           'totals.income.amountCents': args.amountDelta,
@@ -541,7 +533,7 @@ export class AnalyticsService {
       },
       { upsert: true, session: args.session },
     );
-
+  
     await this.maybeCleanupZeroDay(houseId, dayKey, args.session);
   }
 

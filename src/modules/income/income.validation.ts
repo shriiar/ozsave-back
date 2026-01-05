@@ -101,7 +101,18 @@ export class EditIncomeDto {
   @ApiProperty({ example: '2023-10-01T00:00:00.000Z', required: false })
   @IsOptional()
   @IsString({ message: 'Date must be a valid date string' })
-  date: string | Date;
+  date?: string; // make it truly optional
+
+  @ApiProperty({
+    required: false,
+    enum: IncomeStatus,
+    example: IncomeStatus.confirmed,
+  })
+  @IsOptional()
+  @IsEnum(IncomeStatus, {
+    message: 'status must be one of: confirmed, pending, ignored',
+  })
+  status?: IncomeStatus;
 
   @ApiProperty({
     required: false,
