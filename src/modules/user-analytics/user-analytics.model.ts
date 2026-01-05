@@ -66,7 +66,7 @@ export const UserAnalyticsSchema = SchemaFactory.createForClass(UserAnalytics);
 UserAnalyticsSchema.index({ user: 1, house: 1, dayKey: 1 }, { unique: true });
 
 // main query for dashboard: user over time
-UserAnalyticsSchema.index({ user: 1, day: 1 });
+UserAnalyticsSchema.index({ user: 1, day: -1 });
 
 // optional: house-level overview if you ever want it
-UserAnalyticsSchema.index({ house: 1, day: 1 });
+UserAnalyticsSchema.index({ house: 1, day: -1 });

@@ -4,6 +4,7 @@ import { UserAnalyticsService } from './services/user-analytics.service';
 import { DatabaseModule } from 'src/common/database/database.module';
 import { UsersModule } from '../users/user/users.module';
 import { UserIncomeAnalyticsService } from './services/user-income-analytics.service';
+import { UserCostAnalyticsService } from './services/user-cost-analytics.service';
 
 @Module({
   imports: [
@@ -11,7 +12,7 @@ import { UserIncomeAnalyticsService } from './services/user-income-analytics.ser
     UsersModule,
   ],
   controllers: [UserAnalyticsController],
-  providers: [UserAnalyticsService, UserIncomeAnalyticsService],
-  exports: [UserAnalyticsService, UserIncomeAnalyticsService],
+  providers: [UserAnalyticsService, UserIncomeAnalyticsService, UserCostAnalyticsService],
+  exports: [UserAnalyticsService, UserIncomeAnalyticsService,UserCostAnalyticsService],
 })
 export class UserAnalyticsModule { }

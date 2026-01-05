@@ -11,6 +11,7 @@ import { Cost } from '../cost.model';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { BalanceService } from 'src/modules/balance/services/balance.service';
 import { AnalyticsService } from 'src/modules/analytics/services/analytics.service';
+import { UserCostAnalyticsService } from 'src/modules/user-analytics/services/user-cost-analytics.service';
 
 // convert dollars to cents
 const toCents = (n: number) => Math.round(Number(n.toFixed(2)) * 100);
@@ -23,7 +24,7 @@ export class CostService {
         @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
         @InjectConnection() private readonly connection: mongoose.Connection,
         private readonly balanceService: BalanceService,
-        private readonly analyticsService: AnalyticsService,
+        private readonly userCostAnalyticsService: UserCostAnalyticsService,
         private readonly commonService: CommonService,
     ) { }
 
@@ -218,14 +219,16 @@ export class CostService {
                 );
 
                 // analytics
-                await this.analyticsService.onCostAdd(
+                await this.userCostAnalyticsService.onCostAdd(
                     {
-                        house: newCost.house,
-                        paidBy: newCost.paidBy,
+                        userId: newCost.paidBy,       // analytics tied to payer
+                        houseId: newCost.house,
+                        amountCents,
                         date: newCost.date,
-                        amountCents: newCost.amountCents, // in cents
+                        // tags: cost.tags ?? [],      // once you add tags to cost
+                        // source: cost.source ?? undefined,
                     },
-                    session
+                    session,
                 );
             }
 
@@ -284,11 +287,20 @@ export class CostService {
                 date: cost.date,
             };
 
-            const updateDto: any = this.commonService.buildUpdateFields<EditCostDto>(body, cost as any);
+            const updateDto: any = this.commonService.buildUpdateFields<EditCostDto>(
+                body,
+                cost as any,
+            );
             if (!updateDto) throw new Error('No fields to update');
 
-            if (updateDto.paidBy) updateDto.paidBy = new Types.ObjectId(updateDto.paidBy);
-            if (updateDto.sharedBy) updateDto.sharedBy = updateDto.sharedBy.map((id: string) => new Types.ObjectId(id));
+            if (updateDto.paidBy) {
+                updateDto.paidBy = new Types.ObjectId(updateDto.paidBy);
+            }
+            if (updateDto.sharedBy) {
+                updateDto.sharedBy = updateDto.sharedBy.map(
+                    (id: string) => new Types.ObjectId(id),
+                );
+            }
             if (updateDto.amount != null) {
                 updateDto.amountCents = toCents(updateDto.amount);
                 delete updateDto.amount;
@@ -308,15 +320,34 @@ export class CostService {
                 date: cost.date,
             };
 
+            // balances
             await this.balanceService.applyForEdit(oldSnap, newSnap, session);
             await this.balanceService.compactHouseBalances(user.house, session);
 
-            await this.analyticsService.onCostEdit(
-                { house: cost.house, old: oldSnap, next: newSnap },
-                session
+            // ---------- USER COST ANALYTICS ----------
+            await this.userCostAnalyticsService.onCostEdit(
+                {
+                    houseId: oldSnap.house,
+                    old: {
+                        userId: oldSnap.paidBy,
+                        amountCents: oldSnap.amountCents,
+                        date: oldSnap.date,
+                        tags: [],          // plug cost.tags when you add them
+                        source: undefined, // plug category when you add it
+                    },
+                    next: {
+                        userId: newSnap.paidBy,
+                        amountCents: newSnap.amountCents,
+                        date: newSnap.date,
+                        tags: [],
+                        source: undefined,
+                    },
+                },
+                session,
             );
 
             await session.commitTransaction();
+            return cost;
         } catch (error) {
             await session.abortTransaction();
             throw error;
@@ -350,15 +381,19 @@ export class CostService {
             // compact after delete
             await this.balanceService.compactHouseBalances(user.house, session);
 
-            await this.analyticsService.onCostDelete(
+            // analytics
+            await this.userCostAnalyticsService.onCostDelete(
                 {
-                    house: deleted.house,
-                    paidBy: deleted.paidBy,
-                    amountCents: deleted.amountCents,
-                    date: deleted.date,
+                  userId: deleted.paidBy,          // who paid
+                  houseId: deleted.house,
+                  amountCents: deleted.amountCents,
+                  date: deleted.date,
+                  // if you add tags/source on Cost later:
+                  // tags: deleted.tags ?? [],
+                  // source: deleted.source ?? undefined,
                 },
-                session
-            );
+                session,
+              );
 
             await session.commitTransaction();
         } catch (error) {
