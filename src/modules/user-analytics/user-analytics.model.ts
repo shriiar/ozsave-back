@@ -46,6 +46,9 @@ export class UserAnalytics {
         };
     };
 
+    @Prop({ type: Map, of: Number, default: {} })
+    costByCategory?: Map<string, number>; // category -> cents
+
     // Optional breakdowns – you can ignore these for now if you want
     @Prop({ type: Map, of: Number, default: {} })
     costByTag?: Map<string, number>; // tag -> cents

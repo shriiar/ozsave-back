@@ -1,3 +1,5 @@
+import { UserAnalytics } from "src/modules/user-analytics/user-analytics.model"
+
 export const COLLECTIONS = {
 	users: 'users',
 	houses: 'houses',
@@ -9,6 +11,7 @@ export const COLLECTIONS = {
 	totalCosts: 'totalcosts',
 	verifications: 'verifications',
 	Analytics: 'analytics',
+	UserAnalytics: 'useranalytics',
 }
 
 export const REFERENCE = {

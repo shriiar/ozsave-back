@@ -14,10 +14,12 @@ import {
     ValidateNested,
     registerDecorator,
     ValidationArguments,
-    ValidationOptions
+    ValidationOptions,
+    IsEnum
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Types } from 'mongoose';
+import { CostCategory } from './cost.interface';
 
 class FileDto {
     @ApiProperty({ example: 'file_123' })
@@ -53,6 +55,13 @@ class CostItemDto {
     @Min(0.01, { message: 'Amount must be greater than 0' })
     @IsNotEmpty({ message: 'Amount is required' })
     amount: number;
+
+    @IsEnum(CostCategory)
+    @ApiProperty({
+        enum: CostCategory,
+        example: CostCategory.groceries
+    })
+    category: CostCategory;
 
     @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04' })
     @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
@@ -142,7 +151,15 @@ export class EditCostDto {
     @IsOptional()
     amount: number;
 
-    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04'})
+    @IsEnum(CostCategory)
+    @IsOptional()
+    @ApiProperty({
+        enum: CostCategory,
+        example: CostCategory.groceries
+    })
+    category: CostCategory;
+
+    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04' })
     @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
     paidBy: string | Types.ObjectId;
 
@@ -164,5 +181,5 @@ export class EditCostDto {
     @ApiProperty({ example: 'Shared kitchen essentials', required: false })
     @IsOptional()
     @IsString({ message: 'Notes must be a string' })
-    notes: string; 
+    notes: string;
 }

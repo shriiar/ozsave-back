@@ -22,3 +22,15 @@ export interface ICost {
     createdAt?: Date;
     updatedAt?: Date;
 }
+
+export enum CostCategory {
+    groceries = "groceries",
+    rent = "rent",
+    utilities = "utilities",
+    transport = "transport",
+    eating_out = "eating_out",
+    shopping = "shopping",
+    health = "health",
+    entertainment = "entertainment",
+    other = "other"
+}
