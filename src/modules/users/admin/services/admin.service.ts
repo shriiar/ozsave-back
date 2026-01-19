@@ -353,7 +353,8 @@ export class AdminService {
             COLLECTIONS.houses,
             COLLECTIONS.users,
             COLLECTIONS.verifications,
-            COLLECTIONS.Analytics
+            COLLECTIONS.Analytics,
+            
         ];
 
         const { MongoClient } = require('mongodb');

@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import mongoose, { Document, Types } from 'mongoose';
+import { CostCategory } from './cost.interface';
 
 export type CostDocument = Cost & Document;
 
@@ -33,6 +34,14 @@ export class Cost {
 
     @Prop({ type: Number, required: true, min: 0 })
     amountCents: number;
+
+    @Prop({
+        type: String,
+        enum: Object.values(CostCategory),
+        default: CostCategory.other,
+        index: true
+    })
+    category: CostCategory;
 
     @Prop({ required: false, type: [FileSchema], default: [] })
     files: File[];

@@ -197,6 +197,7 @@ export class CostService {
                     name: cost.name,
                     date: cost.date || new Date(),
                     paidBy: new Types.ObjectId(cost.paidBy),
+                    category: cost.category,
                     addedBy: new Types.ObjectId(user._id),
                     updatedBy: new Types.ObjectId(user._id),
                     sharedBy: cost.sharedBy.map(id => new Types.ObjectId(id)),
@@ -224,6 +225,7 @@ export class CostService {
                         userId: newCost.paidBy,       // analytics tied to payer
                         houseId: newCost.house,
                         amountCents,
+                        category: newCost.category,
                         date: newCost.date,
                         // tags: cost.tags ?? [],      // once you add tags to cost
                         // source: cost.source ?? undefined,
@@ -284,6 +286,7 @@ export class CostService {
                 paidBy: new Types.ObjectId(cost.paidBy as any),
                 sharedBy: (cost.sharedBy as Types.ObjectId[]).map(x => new Types.ObjectId(x)),
                 amountCents: cost.amountCents,
+                category: cost.category,
                 date: cost.date,
             };
 
@@ -317,6 +320,7 @@ export class CostService {
                 paidBy: new Types.ObjectId(cost.paidBy as any),
                 sharedBy: (cost.sharedBy as Types.ObjectId[]).map(x => new Types.ObjectId(x)),
                 amountCents: cost.amountCents,
+                category: cost.category,
                 date: cost.date,
             };
 
@@ -332,6 +336,7 @@ export class CostService {
                         userId: oldSnap.paidBy,
                         amountCents: oldSnap.amountCents,
                         date: oldSnap.date,
+                        category: oldSnap.category,
                         tags: [],          // plug cost.tags when you add them
                         source: undefined, // plug category when you add it
                     },
@@ -339,6 +344,7 @@ export class CostService {
                         userId: newSnap.paidBy,
                         amountCents: newSnap.amountCents,
                         date: newSnap.date,
+                        category: newSnap.category,
                         tags: [],
                         source: undefined,
                     },
@@ -384,16 +390,17 @@ export class CostService {
             // analytics
             await this.userCostAnalyticsService.onCostDelete(
                 {
-                  userId: deleted.paidBy,          // who paid
-                  houseId: deleted.house,
-                  amountCents: deleted.amountCents,
-                  date: deleted.date,
-                  // if you add tags/source on Cost later:
-                  // tags: deleted.tags ?? [],
-                  // source: deleted.source ?? undefined,
+                    userId: deleted.paidBy,          // who paid
+                    houseId: deleted.house,
+                    amountCents: deleted.amountCents,
+                    date: deleted.date,
+                    category: deleted.category,
+                    // if you add tags/source on Cost later:
+                    // tags: deleted.tags ?? [],
+                    // source: deleted.source ?? undefined,
                 },
                 session,
-              );
+            );
 
             await session.commitTransaction();
         } catch (error) {

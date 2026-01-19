@@ -17,6 +17,7 @@ interface CostAddInput {
   userId: IdLike;       // paidBy user
   houseId: IdLike;
   amountCents: number;
+  category: string;
   date: Date | string | number;
   tags?: string[];      // optional, if you later add cost tags
   source?: string;      // optional, e.g. "grocery", "rent"
@@ -28,6 +29,7 @@ interface CostEditInput {
     userId: IdLike;
     amountCents: number;
     date: Date | string | number;
+    category: string;
     tags?: string[];
     source?: string;
   };
@@ -35,6 +37,7 @@ interface CostEditInput {
     userId: IdLike;
     amountCents: number;
     date: Date | string | number;
+    category: string;
     tags?: string[];
     source?: string;
   };
@@ -45,6 +48,7 @@ interface CostDeleteInput {
   houseId: IdLike;
   amountCents: number;
   date: Date | string | number;
+  category: string;
   tags?: string[];
   source?: string;
 }
@@ -58,7 +62,7 @@ export class UserCostAnalyticsService {
     private readonly balanceModel: Model<Balance>, // not used yet, but fine
     @InjectConnection()
     private readonly connection: mongoose.Connection,
-  ) {}
+  ) { }
 
   // ========== PUBLIC API: COST ==========
 
@@ -69,6 +73,7 @@ export class UserCostAnalyticsService {
       date: input.date,
       amountDelta: this.assertCents(input.amountCents),
       countDelta: 1,
+      category: input.category,
       tags: input.tags ?? [],
       source: input.source,
       session,
@@ -82,6 +87,7 @@ export class UserCostAnalyticsService {
       date: input.date,
       amountDelta: -this.assertCents(input.amountCents),
       countDelta: -1,
+      category: input.category,
       tags: input.tags ?? [],
       source: input.source,
       session,
@@ -95,10 +101,16 @@ export class UserCostAnalyticsService {
     const sameDay = this.sameDayKey(input.old.date, input.next.date);
     const sameUser = this.toId(input.old.userId).equals(this.toId(input.next.userId));
 
+    const oldCategory = input.old.category;
+    const newCategory = input.next.category;
     const oldTags = input.old.tags ?? [];
     const newTags = input.next.tags ?? [];
     const oldSource = input.old.source;
     const newSource = input.next.source;
+
+    const categoryUnchanged = oldCategory === newCategory;
+
+    console.log(oldCategory, newCategory, categoryUnchanged);
 
     const tagsUnchanged =
       oldTags.length === newTags.length &&
@@ -107,7 +119,7 @@ export class UserCostAnalyticsService {
     const sourceUnchanged = oldSource === newSource;
 
     // If same user + same day + same tags + same source -> just diff on that doc
-    if (sameUser && sameDay && tagsUnchanged && sourceUnchanged) {
+    if (sameUser && sameDay && tagsUnchanged && sourceUnchanged && categoryUnchanged) {
       const diff = newAmt - oldAmt;
       if (diff === 0) return;
 
@@ -117,6 +129,7 @@ export class UserCostAnalyticsService {
         date: input.next.date,
         amountDelta: diff,
         countDelta: 0,
+        category: newCategory,
         tags: newTags,
         source: newSource,
         session,
@@ -132,6 +145,7 @@ export class UserCostAnalyticsService {
       date: input.old.date,
       amountDelta: -oldAmt,
       countDelta: -1,
+      category: oldCategory,
       tags: oldTags,
       source: oldSource,
       session,
@@ -144,6 +158,7 @@ export class UserCostAnalyticsService {
       date: input.next.date,
       amountDelta: newAmt,
       countDelta: 1,
+      category: newCategory,
       tags: newTags,
       source: newSource,
       session,
@@ -182,6 +197,7 @@ export class UserCostAnalyticsService {
     date: Date | string | number;
     amountDelta: number; // cents
     countDelta: number;  // +/-1 or 0
+    category?: string;
     tags?: string[];
     source?: string;
     session?: ClientSession;
@@ -206,6 +222,14 @@ export class UserCostAnalyticsService {
       );
       for (const tag of uniqueTags) {
         const key = `costByTag.${tag}`;
+        inc[key] = (inc[key] ?? 0) + args.amountDelta;
+      }
+    }
+
+    if (args.category) {
+      const category = args.category.trim();
+      if (category) {
+        const key = `costByCategory.${category}`;
         inc[key] = (inc[key] ?? 0) + args.amountDelta;
       }
     }
