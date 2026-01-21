@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
+import { DateTime } from 'luxon';
+
 import { UserAnalytics } from '../user-analytics.model';
 import { Balance } from 'src/modules/balance/balance.model';
 import { IUser } from 'src/modules/users/user/users.interface';
@@ -23,20 +25,17 @@ export class UserAnalyticsService {
     @InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
     @InjectModel(User.name) private readonly userModel: Model<User>,
     @InjectConnection() private readonly connection: mongoose.Connection,
-  ) { }
+  ) {}
 
   async getPeriodDashboard(user: IUser, range: RangeKey = '7d', anchor?: string) {
     const tz = 'Australia/Melbourne';
-    const n = range === '14d' ? 14 : range === '30d' ? 30 : 7;
 
     const endDayKey = anchor ?? this.todayKey(tz);
 
-    // current period + previous same-length period
-    const currentKeys = this.getLastNDays(endDayKey, n, tz);
-    const prevAnchor = this.shiftDayKey(endDayKey, -n, tz);
-    const prevKeys = this.getLastNDays(prevAnchor, n, tz);
+    // ✅ calendar-aligned periods
+    const { currentKeys, prevKeys } = this.getCalendarPeriodKeys(range, endDayKey, tz);
 
-    // always fetch last 30d + previous 30d (trend + health)
+    // ✅ keep trends rolling 30d (optional, but nice UX)
     const trendKeys = this.getLastNDays(endDayKey, 30, tz);
     const prevTrendAnchor = this.shiftDayKey(endDayKey, -30, tz);
     const prevTrendKeys = this.getLastNDays(prevTrendAnchor, 30, tz);
@@ -94,11 +93,6 @@ export class UserAnalyticsService {
       return Number(((delta / base) * 100).toFixed(1));
     };
 
-    const pctOf = (num: number, den: number) => {
-      if (den === 0) return null;
-      return Number(((num / den) * 100).toFixed(1));
-    };
-
     const toSummary = (t: any) => ({
       cost: this.toDollars(t.costCents),
       income: {
@@ -148,7 +142,7 @@ export class UserAnalyticsService {
       curTotalCostCents: cur.totals.costCents,
     });
 
-    // ---------- COST TRENDS 30D ----------
+    // ---------- COST TRENDS 30D (rolling) ----------
     const trend = buildRowsAndTotals(trendKeys);
     const costTrends = this.buildCostTrends(trendKeys, trend.rows);
 
@@ -167,7 +161,7 @@ export class UserAnalyticsService {
       comparison,
     });
 
-    // ---------- INCOME (1,2,3,4) ----------
+    // ---------- INCOME ----------
     const incomeMetrics = this.buildIncomeMetrics({
       range,
       curRows: cur.rows,
@@ -181,7 +175,6 @@ export class UserAnalyticsService {
       incomeMetrics,
     });
 
-    // ---------- SMART ALERTS (keep, plus income hooks) ----------
     const smartAlerts = await this.buildSmartAlerts(user, {
       range,
       categoryInsights,
@@ -213,20 +206,86 @@ export class UserAnalyticsService {
       comparison,
       insights,
 
-      // existing C/D/E/F you added
       categoryInsights,
       costTrends,
       houseHealth,
       smartAlerts,
 
-      // NEW income features
       incomeMetrics,
       incomeTrends30d,
       incomeAlerts,
     };
   }
 
-  // -------------------- Income: 1,3,4 metrics --------------------
+  // =========================
+  // ✅ Calendar Period Keys
+  // =========================
+  private getCalendarPeriodKeys(range: RangeKey, anchorKey: string, tz: string) {
+    if (range === '7d') {
+      const currentKeys = this.getWeekKeys(anchorKey, tz);
+      const prevAnchor = this.shiftDayKey(currentKeys[0], -1, tz); // day before current period start
+      const prevKeys = this.getWeekKeys(prevAnchor, tz);
+      return { currentKeys, prevKeys };
+    }
+
+    if (range === '14d') {
+      const currentKeys = this.getFortnightKeys(anchorKey, tz);
+      const prevAnchor = this.shiftDayKey(currentKeys[0], -1, tz);
+      const prevKeys = this.getFortnightKeys(prevAnchor, tz);
+      return { currentKeys, prevKeys };
+    }
+
+    // '30d' treated as calendar month
+    const currentKeys = this.getMonthKeys(anchorKey, tz);
+    const prevAnchor = this.shiftDayKey(currentKeys[0], -1, tz); // last day of previous month
+    const prevKeys = this.getMonthKeys(prevAnchor, tz);
+    return { currentKeys, prevKeys };
+  }
+
+  private toDayKey(dt: DateTime) {
+    return dt.toFormat('yyyy-LL-dd'); // YYYY-MM-DD
+  }
+
+  private parseDayKey(dayKey: string, tz: string) {
+    return DateTime.fromFormat(dayKey, 'yyyy-LL-dd', { zone: tz }).startOf('day');
+  }
+
+  private listDayKeys(start: DateTime, end: DateTime) {
+    const keys: string[] = [];
+    let cur = start.startOf('day');
+    const last = end.startOf('day');
+    while (cur <= last) {
+      keys.push(this.toDayKey(cur));
+      cur = cur.plus({ days: 1 });
+    }
+    return keys;
+  }
+
+  // Calendar week (Mon..Sun in Luxon default week settings)
+  private getWeekKeys(anchorKey: string, tz: string) {
+    const anchor = this.parseDayKey(anchorKey, tz);
+    const start = anchor.startOf('week');
+    const end = anchor.endOf('week').startOf('day');
+    return this.listDayKeys(start, end);
+  }
+
+  // Calendar fortnight = 2 full weeks ending at the week containing anchor
+  private getFortnightKeys(anchorKey: string, tz: string) {
+    const anchor = this.parseDayKey(anchorKey, tz);
+    const end = anchor.endOf('week').startOf('day');
+    const start = end.minus({ days: 13 }).startOf('day'); // 14 days inclusive
+    return this.listDayKeys(start, end);
+  }
+
+  // Calendar month (1st..last day)
+  private getMonthKeys(anchorKey: string, tz: string) {
+    const anchor = this.parseDayKey(anchorKey, tz);
+    const start = anchor.startOf('month');
+    const end = anchor.endOf('month').startOf('day');
+    return this.listDayKeys(start, end);
+  }
+
+  // -------------------- Income metrics --------------------
   private buildIncomeMetrics(args: {
     range: RangeKey;
     curRows: Row[];
@@ -255,7 +314,6 @@ export class UserAnalyticsService {
         ? null
         : Number(((manualCents / (manualCents + estimateCents)) * 100).toFixed(1));
 
-    // missing manual days: manual == 0 AND (estimate > 0 OR cost > 0)
     const missingManualDays = curRows.reduce((acc, r) => {
       const missing = r.manualCents === 0 && (r.estimateCents > 0 || r.costCents > 0);
       return acc + (missing ? 1 : 0);
@@ -278,7 +336,6 @@ export class UserAnalyticsService {
     };
   }
 
-  // -------------------- Income: 2) trends 30d + stats --------------------
   private buildIncomeTrends(dayKeys: string[], rows: Row[]) {
     const manual = rows.map((r) => r.manualCents);
     const estimate = rows.map((r) => r.estimateCents);
@@ -320,7 +377,6 @@ export class UserAnalyticsService {
     };
   }
 
-  // -------------------- Income: 4) alerts --------------------
   private buildIncomeAlerts(args: {
     range: RangeKey;
     incomeMetrics: {
@@ -371,7 +427,7 @@ export class UserAnalyticsService {
     return out;
   }
 
-  // -------------------- C) category sums for any key list --------------------
+  // -------------------- Category sums --------------------
   private sumCategoryCentsForKeys(byDayKey: Map<string, any>, keys: string[]) {
     const out: Record<string, number> = {};
 
@@ -434,7 +490,7 @@ export class UserAnalyticsService {
     return { top3, headline };
   }
 
-  // -------------------- D) cost trends (30d) --------------------
+  // -------------------- Cost trends (rolling 30d) --------------------
   private buildCostTrends(dayKeys: string[], rows: Row[]) {
     const costs = rows.map((r) => r.costCents);
 
@@ -536,8 +592,6 @@ export class UserAnalyticsService {
     };
   }
 
-
-  // -------------------- E) house health meter --------------------
   private buildHouseHealthMeter(args: { trend: any; prevTrend: any }) {
     const { trend, prevTrend } = args;
 
@@ -573,21 +627,16 @@ export class UserAnalyticsService {
     };
   }
 
-  // -------------------- F) smart alerts --------------------
   private async buildSmartAlerts(
     user: IUser,
     ctx: {
       range: RangeKey;
-  
-      // make everything optional so we can safely call this always
       categoryInsights?: { top3?: any[]; headline?: string | null };
       incomeMetrics?: {
         coverage?: { confirmedPct?: number | null; projectedPct?: number | null };
         reliability?: { confirmedRatioPct?: number | null };
         missingManualDays?: number;
       };
-  
-      // if you ever want to use period comparison later
       comparison?: {
         deltaPct?: {
           cost?: number | null;
@@ -605,10 +654,9 @@ export class UserAnalyticsService {
       severity: 'good' | 'warn' | 'bad';
       kind: 'spend' | 'balance' | 'income';
     }> = [];
-  
+
     const range = ctx?.range ?? '7d';
-  
-    // ---------- Income alerts ----------
+
     const rel = ctx?.incomeMetrics?.reliability?.confirmedRatioPct ?? null;
     if (rel !== null && rel < 30) {
       alerts.push({
@@ -618,7 +666,7 @@ export class UserAnalyticsService {
         detail: `Only ${rel}% is manual in the last ${range}.`,
       });
     }
-  
+
     const missingManualDays = ctx?.incomeMetrics?.missingManualDays ?? 0;
     if (missingManualDays >= 5) {
       alerts.push({
@@ -628,11 +676,10 @@ export class UserAnalyticsService {
         detail: `Last ${range}.`,
       });
     }
-  
-    // ---------- Spend alerts (category spike example) ----------
+
     const top3 = ctx?.categoryInsights?.top3 ?? [];
     const groceries = top3.find((x: any) => String(x?.category ?? '').toLowerCase() === 'groceries');
-  
+
     const groceriesPct = groceries?.deltaPct ?? null;
     if (groceriesPct !== null && groceriesPct >= 30) {
       alerts.push({
@@ -642,8 +689,7 @@ export class UserAnalyticsService {
         detail: `Compared to the previous ${range}.`,
       });
     }
-  
-    // OPTIONAL: spend spike from comparison (guarded)
+
     const costDeltaPct = ctx?.comparison?.deltaPct?.cost ?? null;
     if (costDeltaPct !== null && costDeltaPct >= 50) {
       alerts.push({
@@ -653,11 +699,10 @@ export class UserAnalyticsService {
         detail: `Vs previous ${range}.`,
       });
     }
-  
-    // ---------- Balance alerts ----------
+
     const me = new Types.ObjectId(user._id);
     const house = new Types.ObjectId((user as any).house);
-  
+
     const balances = await this.balanceModel
       .find({
         house,
@@ -665,21 +710,21 @@ export class UserAnalyticsService {
       })
       .select({ from: 1, to: 1, amountCents: 1, createdAt: 1, updatedAt: 1 })
       .lean();
-  
+
     const iOweMap = new Map<string, { cents: number; oldest?: Date }>();
     const owedToMeMap = new Map<string, { cents: number; oldest?: Date }>();
-  
+
     const pickDate = (r: any) =>
       r?.createdAt ? new Date(r.createdAt) : r?.updatedAt ? new Date(r.updatedAt) : null;
-  
+
     for (const r of balances as any[]) {
       const from = new Types.ObjectId(r.from as any).toString();
       const to = new Types.ObjectId(r.to as any).toString();
       const cents = Number(r.amountCents ?? 0);
       if (!Number.isFinite(cents) || cents <= 0) continue;
-  
+
       const dt = pickDate(r);
-  
+
       if (from === me.toString()) {
         const cur = iOweMap.get(to) ?? { cents: 0, oldest: dt ?? undefined };
         cur.cents += cents;
@@ -692,18 +737,18 @@ export class UserAnalyticsService {
         owedToMeMap.set(from, cur);
       }
     }
-  
+
     const userIds = Array.from(new Set([...iOweMap.keys(), ...owedToMeMap.keys()]));
     if (userIds.length) {
       const users = await this.userModel.find({ _id: { $in: userIds } }).select({ name: 1 }).lean();
       const nameMap = new Map(users.map((u) => [u._id.toString(), u?.name ?? 'Unknown']));
-  
+
       for (const [userId, v] of owedToMeMap.entries()) {
         const amount = this.toDollars(v.cents);
         if (amount < 1) continue;
-  
+
         const days = v.oldest ? Math.floor((Date.now() - v.oldest.getTime()) / (1000 * 60 * 60 * 24)) : null;
-  
+
         alerts.push({
           kind: 'balance',
           severity: amount >= 50 ? 'bad' : 'warn',
@@ -711,13 +756,13 @@ export class UserAnalyticsService {
           detail: days !== null ? `Outstanding for ${days} day(s).` : `Outstanding balance.`,
         });
       }
-  
+
       for (const [userId, v] of iOweMap.entries()) {
         const amount = this.toDollars(v.cents);
         if (amount < 1) continue;
-  
+
         const days = v.oldest ? Math.floor((Date.now() - v.oldest.getTime()) / (1000 * 60 * 60 * 24)) : null;
-  
+
         alerts.push({
           kind: 'balance',
           severity: amount >= 50 ? 'warn' : 'good',
@@ -726,11 +771,10 @@ export class UserAnalyticsService {
         });
       }
     }
-  
+
     return alerts.slice(0, 6);
   }
 
-  // -------------------- Existing insights --------------------
   private buildInsights(input: {
     range: string;
     summary: {
@@ -836,27 +880,20 @@ export class UserAnalyticsService {
   }
 
   private todayKey(tz: string) {
-    return new Date().toLocaleDateString('en-CA', { timeZone: tz });
+    // keep your dayKey format stable
+    return DateTime.now().setZone(tz).toFormat('yyyy-LL-dd');
   }
 
   private getLastNDays(anchor: string, n: number, tz: string) {
-    const [y, m, d] = anchor.split('-').map(Number);
-    const end = new Date(Date.UTC(y, m - 1, d));
-
-    const keys: string[] = [];
-    for (let i = n - 1; i >= 0; i--) {
-      const dt = new Date(end);
-      dt.setUTCDate(dt.getUTCDate() - i);
-      keys.push(dt.toLocaleDateString('en-CA', { timeZone: tz }));
-    }
-    return keys;
+    // rolling list, inclusive
+    const end = this.parseDayKey(anchor, tz);
+    const start = end.minus({ days: n - 1 }).startOf('day');
+    return this.listDayKeys(start, end);
   }
 
   private shiftDayKey(dayKey: string, days: number, tz: string) {
-    const [y, m, d] = dayKey.split('-').map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, d));
-    dt.setUTCDate(dt.getUTCDate() + days);
-    return dt.toLocaleDateString('en-CA', { timeZone: tz });
+    const dt = this.parseDayKey(dayKey, tz).plus({ days });
+    return this.toDayKey(dt);
   }
 
   private toDollars(cents: number) {
