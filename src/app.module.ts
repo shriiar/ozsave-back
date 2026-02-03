@@ -21,6 +21,7 @@ import { IncomeModule } from './modules/income/income.module';
 import { UserAnalyticsModule } from './modules/user-analytics/user-analytics.module';
 import { UserIncomeAnalyticsService } from './modules/user-analytics/services/user-income-analytics.service';
 import { UserCostAnalyticsService } from './modules/user-analytics/services/user-cost-analytics.service';
+import { SettlementModule } from './modules/settlement/settlement.module';
 
 @Module({
 	imports: [
@@ -45,6 +46,7 @@ import { UserCostAnalyticsService } from './modules/user-analytics/services/user
 		// BankingModule,
 		IncomeModule,
 		UserAnalyticsModule,
+		SettlementModule,
 	],
 	controllers: [],
 	providers: [Logger, UserCostAnalyticsService],

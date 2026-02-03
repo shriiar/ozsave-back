@@ -660,8 +660,6 @@ export class BillingService {
                 updatedBy: currentUserId,
                 updatedAt: new Date(),
             });
-            console.log(updateDto);
-            return;
 
             await billing.save({ session });
             await session.commitTransaction();

@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, DefaultValuePipe, Get, Query, UseGuards } from '@nestjs/common';
 import { UserAnalyticsService } from './services/user-analytics.service';
 import { ApiBearerAuth, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
@@ -8,6 +8,8 @@ import { USER_ROLE } from '../users/user/users.constant';
 import { CurrentUser } from 'src/common/decorators/user.decorator';
 import { Types } from 'mongoose';
 import { IUser } from '../users/user/users.interface';
+
+type RangeKey = '7d' | '14d' | '30d';
 
 @ApiTags('User Analytics')
 @ApiBearerAuth()
@@ -19,26 +21,23 @@ export class UserAnalyticsController {
         private readonly userAnalyticsService: UserAnalyticsService,
     ) { }
 
-    @Get('weekly')
+    @Get('period')
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
-    @ApiQuery({
-        name: 'anchor',
-        required: false,
-        description: 'Anchor day YYYY-MM-DD. Defaults to today.',
-        example: '2026-01-19',
-    })
-    async getWeeklyDashboard(
+    @ApiQuery({ name: 'anchor', required: false })
+    @ApiQuery({ name: 'range', required: false, description: '7d | 14d | 30d' })
+    async getPeriodDashboard(
         @Query('anchor') anchor: string,
+        @Query('range', new DefaultValuePipe('7d')) range: RangeKey,
         @CurrentUser() user: IUser,
     ) {
-        return this.userAnalyticsService.getWeeklyDashboard(user, anchor);
+        return this.userAnalyticsService.getPeriodDashboard(user, range, anchor);
     }
 
     @Get('balances')
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
     async getDashboardBalances(@CurrentUser() user: IUser) {
-      return this.userAnalyticsService.getDashboardBalances(user);
+        return this.userAnalyticsService.getDashboardBalances(user);
     }
 }

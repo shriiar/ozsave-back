@@ -59,11 +59,6 @@ export class AddIncomeDto {
   @IsString({ message: 'Date must be a valid date string' })
   date?: string;
 
-  @ApiProperty({ required: false, enum: IncomeStatus, example: IncomeStatus.confirmed })
-  @IsOptional()
-  @IsEnum(IncomeStatus, { message: 'status must be confirmed, pending, or ignored' })
-  status?: IncomeStatus;
-
   @ApiProperty({ required: false, enum: IncomeSource, example: IncomeSource.manual })
   @IsOptional()
   @IsEnum(IncomeSource, { message: 'source must be manual, import, or estimate' })
