@@ -178,7 +178,6 @@ export class IncomeService {
                 amountCents,
                 date: body.date ? new Date(body.date) : new Date(),
                 source: body.source ?? 'manual',
-                status: body.status ?? 'confirmed',
                 tags: body.tags ?? [],
                 files: [],
                 notes: body.notes ?? null,

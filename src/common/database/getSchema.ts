@@ -7,6 +7,7 @@ import { VerificationSchema } from "src/modules/verification/verification.model"
 import { BillingSchema } from "src/modules/billing/billing.model";
 import { IncomeSchema } from "src/modules/income/income.model";
 import { UserAnalyticsSchema } from "src/modules/user-analytics/user-analytics.model";
+import { SettlementSchema } from "src/modules/settlement/settlement.model";
 
 const models = {
 	'User': {
@@ -37,6 +38,11 @@ const models = {
 	'Balance': {
 		name: 'Balance',
 		schema: BalanceSchema
+	},
+
+	'Settlement': {
+		name: 'Settlement',
+		schema: SettlementSchema
 	},
 
 	'UserAnalytics': {

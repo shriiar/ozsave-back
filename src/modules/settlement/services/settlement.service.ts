@@ -1,0 +1,232 @@
+import { Injectable } from '@nestjs/common';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import mongoose, { Model, Types } from 'mongoose';
+import { CommonService } from 'src/common/services/common.service';
+import { BalanceService } from 'src/modules/balance/services/balance.service';
+import { House } from 'src/modules/house/house.model';
+import { IUser } from 'src/modules/users/user/users.interface';
+import { AddSettlementDto, EditSettlementDto } from '../settlement.validation';
+import { toCents } from 'src/utils';
+import { Settlement } from '../settlement.model';
+import { Balance } from 'src/modules/balance/balance.model';
+
+@Injectable()
+export class SettlementService {
+
+    constructor(
+        @InjectModel(Settlement.name) private readonly settlementModel: Model<Settlement>,
+        @InjectModel(House.name) private readonly houseModel: Model<House>,
+        @InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
+        @InjectConnection() private readonly connection: mongoose.Connection,
+        private readonly balanceService: BalanceService,
+        private readonly commonService: CommonService,
+    ) { }
+
+    async addSettlement(body: AddSettlementDto, user: IUser) {
+        const session = await this.connection.startSession();
+        try {
+            session.startTransaction();
+
+            const fromUser = new Types.ObjectId(user._id);
+            const toUser = new Types.ObjectId(body.payTo);
+
+            if (fromUser.equals(toUser)) throw new Error("Invalid request");
+
+            // Validate membership (same style as cost)
+            const [res] = await this.houseModel
+                .aggregate([
+                    {
+                        $match: {
+                            _id: new Types.ObjectId(user.house),
+                            members: {
+                                $all: [
+                                    fromUser,
+                                    toUser,
+                                ],
+                            },
+                        },
+                    },
+                ])
+                .session(session);
+            if (!res) throw new Error("Invalid request");
+
+            const amountCents = toCents(body.amount);
+            if (amountCents <= 0) throw new Error("Invalid request");
+
+            // get the balance doc from balance collection 
+            const existingBalance = await this.balanceModel.findOne({
+                house: new Types.ObjectId(user.house),
+                from: fromUser,
+                to: toUser,
+            }).session(session);
+            if (!existingBalance) {
+                throw new Error("No existing balance to settle");
+            }
+
+            if (existingBalance && existingBalance.amountCents < amountCents) {
+                throw new Error("Settlement amount exceeds existing balance");
+            }
+
+            const doc = new this.settlementModel({
+                _id: new Types.ObjectId(),
+                house: new Types.ObjectId(user.house),
+                fromUser,
+                toUser,
+                amountCents,
+                date: new Date(),
+                note: body.notes ?? null,
+
+                addedBy: new Types.ObjectId(user._id),
+                updatedBy: new Types.ObjectId(user._id),
+            });
+            await doc.save({ session });
+
+            // balances
+            await this.balanceService.applyForAdd(
+                {
+                    house: doc.house,
+                    paidBy: doc.fromUser,
+                    sharedBy: [doc.toUser] as any,
+                    amountCents: amountCents,
+                },
+                session
+            );
+
+            await this.balanceService.compactHouseBalances(user.house, session);
+
+            await session.commitTransaction();
+            return doc;
+        } catch (e) {
+            await session.abortTransaction();
+            throw e;
+        } finally {
+            session.endSession();
+        }
+    }
+
+    async editSettlement(settlementId: string, body: EditSettlementDto, user: IUser) {
+
+        const session = await this.connection.startSession();
+        try {
+
+            session.startTransaction();
+
+            const settlement = await this.settlementModel.findOne({
+                _id: new Types.ObjectId(settlementId),
+                house: new Types.ObjectId(user.house),
+            }).session(session);
+            if (!settlement) throw new Error("Invalid request");
+
+            if (!new Types.ObjectId(settlement.fromUser as any).equals(new Types.ObjectId(user._id))) {
+                throw new Error("Invalid request");
+            }
+
+            // get the balance doc from balance collection 
+            // const existingBalance = await this.balanceModel.findOne({
+            //     house: new Types.ObjectId(user.house),
+            //     from: settlement.fromUser,
+            //     to: settlement.toUser,
+            // }).session(session);
+            // if (!existingBalance) {
+            //     throw new Error("No existing balance to settle");
+            // }
+
+            // console.log(existingBalance);
+
+            // if (existingBalance && existingBalance.amountCents < toCents(body.amount)) {
+            //     throw new Error("Settlement amount exceeds existing balance");
+            // }
+
+            const oldSnap = {
+                house: new Types.ObjectId(settlement.house as any),
+                paidBy: new Types.ObjectId(settlement.fromUser as any),
+                sharedBy: [settlement.toUser as any],
+                amountCents: Number(settlement.amountCents ?? 0),
+            };
+
+            const updateDto: any = this.commonService.buildUpdateFields<EditSettlementDto>(
+                body,
+                settlement as any,
+            );
+            if (!updateDto) throw new Error("No fields to update");
+
+            if (updateDto.payTo) delete updateDto.payTo;
+
+            if (updateDto.amount != null) {
+                const cents = toCents(updateDto.amount);
+                if (cents <= 0) throw new Error("Invalid request");
+                updateDto.amountCents = cents;
+                delete updateDto.amount;
+            }
+
+            if (updateDto.notes !== undefined) {
+                updateDto.notes = updateDto.notes?.trim?.() ?? updateDto.notes;
+                if (updateDto.notes === "") updateDto.notes = null;
+            }
+
+            Object.assign(settlement, updateDto, {
+                updatedBy: new Types.ObjectId(user._id),
+                updatedAt: new Date(),
+            });
+
+            // return
+
+            await settlement.save({ session });
+
+            const newSnap = {
+                house: new Types.ObjectId(settlement.house as any),
+                paidBy: new Types.ObjectId(settlement.fromUser as any),
+                sharedBy: [settlement.toUser as any],
+                amountCents: Number(settlement.amountCents ?? 0),
+            };
+
+            // balances: reverse old effect, apply new effect
+            await this.balanceService.applyForEdit(oldSnap, newSnap, session);
+            await this.balanceService.compactHouseBalances(user.house, session);
+
+            await session.commitTransaction();
+            return settlement;
+        } catch (e) {
+            await session.abortTransaction();
+            throw e;
+        } finally {
+            session.endSession();
+        }
+    }
+
+    async deleteSettlement(settlementId: string, user: IUser) {
+
+        const session = await this.connection.startSession();
+        try {
+
+            session.startTransaction();
+
+            // get the doc first so we can reverse its effect
+            const deleted = await this.settlementModel.findOneAndDelete({
+                _id: new Types.ObjectId(settlementId),
+                house: new Types.ObjectId(user.house),
+            }).session(session);
+            if (!deleted) throw new Error('Invalid request');
+
+            await this.balanceService.applyForRemove(
+                {
+                    house: deleted.house,
+                    paidBy: deleted.fromUser,
+                    sharedBy: [deleted.toUser] as any,
+                    amountCents: deleted.amountCents,
+                },
+                session
+            );
+
+            // compact after delete
+            await this.balanceService.compactHouseBalances(user.house, session);
+
+            await session.commitTransaction();
+        } catch (error) {
+            await session.abortTransaction();
+            throw error;
+        } finally {
+            session.endSession();
+        }
+    }
+}
