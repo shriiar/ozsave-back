@@ -64,6 +64,11 @@ export class BillingService {
 
         const searchCond: any[] = [];
 
+        // Always restrict to THIS user's relevant billings
+        searchCond.push({
+            $or: [{ paidBy: new Types.ObjectId(user._id) }, { sharedBy: new Types.ObjectId(user._id) }],
+        });
+
         // date window on startDate
         if (from) {
             searchCond.push({ startDate: { $gte: from } });
@@ -420,15 +425,15 @@ export class BillingService {
 
     async addBilling(body: AddBillingDto, user: IUser) {
         const session = await this.connection.startSession();
-    
+
         try {
             session.startTransaction();
-    
+
             const houseId = new Types.ObjectId(user.house);
             const currentUserId = new Types.ObjectId(user._id);
             const paidById = new Types.ObjectId(body.paidBy);
             const sharedByIds = body.sharedBy.map((id) => new Types.ObjectId(id));
-    
+
             // 1) validate everyone is in this house
             const houseOk = await this.houseModel
                 .exists({
@@ -436,30 +441,30 @@ export class BillingService {
                     members: { $all: [currentUserId, paidById, ...sharedByIds] },
                 })
                 .session(session);
-    
+
             if (!houseOk) {
                 throw new Error(
                     'Invalid request: one or more users are not members of this house',
                 );
             }
-    
+
             // 2) dollars -> cents
             const amountCents = toCents(body.amount);
-    
+
             // 3) normalize dates using timezone
             const tz = DEFAULT_TIMEZONE;
             const today = moment.tz(tz).startOf('day');
-    
+
             const start = moment.tz(body.startDate, tz).startOf('day');
             if (!start.isValid()) {
                 throw new Error('Invalid startDate');
             }
-    
+
             // ❗ New rule: startDate cannot be in the past
             if (start.isBefore(today, 'day')) {
                 throw new Error('Start date cannot be in the past');
             }
-    
+
             let end: moment.Moment | null = null;
             if (body.endDate) {
                 end = moment.tz(body.endDate, tz).endOf('day');
@@ -470,31 +475,31 @@ export class BillingService {
                     throw new Error('End date cannot be before start date');
                 }
             }
-    
+
             // 4) anchors for recurrence
             const anchorDayOfMonth = start.date(); // 1..31
             const anchorMonth =
                 body.frequency === BillingFrequency.yearly
                     ? start.month() + 1 // 1..12
                     : null;
-    
+
             // Optional: keep your "end must allow at least 1 recurrence" guard
             if (end) {
                 const computeFirstAfterStart = (): moment.Moment => {
                     if (body.frequency === BillingFrequency.weekly) {
                         return start.clone().add(1, 'week');
                     }
-    
+
                     if (body.frequency === BillingFrequency.monthly) {
                         const next = start.clone().add(1, 'month');
                         const days = next.daysInMonth();
                         return next.date(Math.min(anchorDayOfMonth, days));
                     }
-    
+
                     if (body.frequency === BillingFrequency.yearly) {
                         const year = start.year() + 1;
                         const monthIndex = (anchorMonth ?? (start.month() + 1)) - 1; // 0..11
-    
+
                         const temp = moment.tz(
                             { year, month: monthIndex, day: 1 },
                             tz,
@@ -502,10 +507,10 @@ export class BillingService {
                         const days = temp.daysInMonth();
                         return temp.date(Math.min(anchorDayOfMonth, days));
                     }
-    
+
                     return start.clone();
                 };
-    
+
                 const firstRecurrence = computeFirstAfterStart();
                 if (end.isBefore(firstRecurrence, 'day')) {
                     throw new Error(
@@ -515,18 +520,18 @@ export class BillingService {
                     );
                 }
             }
-    
+
             // 5) nextRunAt is now trivial:
             // - start = today  -> first charge today (cron sees it on the next run for today)
             // - start > today  -> first charge at startDate
             const nextRunAtMoment = start.clone();
-    
+
             let isActive = true;
             if (end && nextRunAtMoment.isAfter(end, 'day')) {
                 // edge defensive, should not happen if above checks are correct
                 isActive = false;
             }
-    
+
             // 6) build billing document
             const billing = new this.billingModel({
                 name: body.name,
@@ -547,9 +552,9 @@ export class BillingService {
                 updatedBy: currentUserId,
                 house: houseId,
             });
-    
+
             await billing.save({ session });
-    
+
             await session.commitTransaction();
             return billing;
         } catch (err) {
