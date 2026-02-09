@@ -1,3 +1,4 @@
+import { Billing } from "src/modules/billing/billing.model"
 import { UserAnalytics } from "src/modules/user-analytics/user-analytics.model"
 
 export const COLLECTIONS = {
@@ -5,13 +6,15 @@ export const COLLECTIONS = {
 	houses: 'houses',
 	costs: 'costs',
 	balances: 'balances',
+	billing: 'billing',
+	settlements: 'settlements',
 	houseCosts: 'housecosts',
 	singleCosts: 'singlecosts',
 	itemCosts: 'itemcosts',
 	totalCosts: 'totalcosts',
 	verifications: 'verifications',
-	Analytics: 'analytics',
-	UserAnalytics: 'useranalytics',
+	analytics: 'analytics',
+	userAnalytics: 'useranalytics',
 }
 
 export const REFERENCE = {

@@ -344,17 +344,15 @@ export class AdminService {
     async dropCollections() {
 
         const collectionsToDrop = [
-            // COLLECTIONS.singleCosts,
-            // COLLECTIONS.houseCosts,
-            // COLLECTIONS.totalCosts,
-            // COLLECTIONS.itemCosts,
-            COLLECTIONS.costs,
+            COLLECTIONS.analytics,
             COLLECTIONS.balances,
+            COLLECTIONS.billing,
+            COLLECTIONS.costs,
             COLLECTIONS.houses,
+            COLLECTIONS.settlements,
+            COLLECTIONS.userAnalytics,
             COLLECTIONS.users,
             COLLECTIONS.verifications,
-            COLLECTIONS.Analytics,
-            
         ];
 
         const { MongoClient } = require('mongodb');
