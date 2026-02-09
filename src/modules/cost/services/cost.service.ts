@@ -47,6 +47,11 @@ export class CostService {
 
         const searchCond: any[] = [];
 
+        // Always restrict to THIS user's relevant costs
+        searchCond.push({
+            $or: [{ paidBy: new Types.ObjectId(user._id) }, { sharedBy: new Types.ObjectId(user._id) }],
+        });
+
         if (from) {
             searchCond.push({ date: { $gte: from } });
         }
@@ -57,7 +62,7 @@ export class CostService {
             searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
         }
         if (isOnlyUserCost) {
-            searchCond.push({ sharedBy: { $in: [new Types.ObjectId(user._id)] } });
+            searchCond.push({ paidBy: new Types.ObjectId(user._id) });
         }
 
         const matchStage = {
