@@ -236,6 +236,7 @@ export class CostService {
                         // source: cost.source ?? undefined,
                     },
                     session,
+                    true, // upsert analytics for new costs
                 );
             }
 
@@ -355,6 +356,7 @@ export class CostService {
                     },
                 },
                 session,
+                false
             );
 
             await session.commitTransaction();
@@ -405,6 +407,7 @@ export class CostService {
                     // source: deleted.source ?? undefined,
                 },
                 session,
+                false
             );
 
             await session.commitTransaction();

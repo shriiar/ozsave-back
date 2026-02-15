@@ -66,7 +66,7 @@ export class UserCostAnalyticsService {
 
   // ========== PUBLIC API: COST ==========
 
-  async onCostAdd(input: CostAddInput, session?: ClientSession) {
+  async onCostAdd(input: CostAddInput, session?: ClientSession, upsert?: boolean) {
     await this.applyCostDelta({
       userId: input.userId,
       houseId: input.houseId,
@@ -77,10 +77,11 @@ export class UserCostAnalyticsService {
       tags: input.tags ?? [],
       source: input.source,
       session,
+      upsert,
     });
   }
 
-  async onCostDelete(input: CostDeleteInput, session?: ClientSession) {
+  async onCostDelete(input: CostDeleteInput, session?: ClientSession, upsert?: boolean) {
     await this.applyCostDelta({
       userId: input.userId,
       houseId: input.houseId,
@@ -94,7 +95,7 @@ export class UserCostAnalyticsService {
     });
   }
 
-  async onCostEdit(input: CostEditInput, session?: ClientSession) {
+  async onCostEdit(input: CostEditInput, session?: ClientSession, upsert?: boolean) {
     const oldAmt = this.assertCents(input.old.amountCents);
     const newAmt = this.assertCents(input.next.amountCents);
 
@@ -109,8 +110,6 @@ export class UserCostAnalyticsService {
     const newSource = input.next.source;
 
     const categoryUnchanged = oldCategory === newCategory;
-
-    console.log(oldCategory, newCategory, categoryUnchanged);
 
     const tagsUnchanged =
       oldTags.length === newTags.length &&
@@ -133,6 +132,7 @@ export class UserCostAnalyticsService {
         tags: newTags,
         source: newSource,
         session,
+        upsert,
       });
       return;
     }
@@ -201,6 +201,7 @@ export class UserCostAnalyticsService {
     tags?: string[];
     source?: string;
     session?: ClientSession;
+    upsert?: boolean;
   }) {
     const userId = this.toId(args.userId);
     const houseId = this.toId(args.houseId);
@@ -240,18 +241,24 @@ export class UserCostAnalyticsService {
       inc[key] = (inc[key] ?? 0) + args.amountDelta;
     }
 
+    const shouldUpsert = args.upsert ?? (args.amountDelta > 0 || args.countDelta > 0);
+
     await this.analyticsModel.updateOne(
       { user: userId, house: houseId, dayKey },
       {
-        $setOnInsert: {
-          user: userId,
-          house: houseId,
-          day: dayUtc,
-          dayKey,
-        },
+        ...(shouldUpsert
+          ? {
+            $setOnInsert: {
+              user: userId,
+              house: houseId,
+              day: dayUtc,
+              dayKey,
+            },
+          }
+          : {}),
         $inc: inc,
       },
-      { upsert: true, session: args.session },
+      { upsert: shouldUpsert, session: args.session },
     );
   }
 }
