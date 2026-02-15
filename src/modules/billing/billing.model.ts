@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import mongoose, { Document, Types } from 'mongoose';
 import { BillingFrequency } from './billing.interface';
+import { CostCategory } from '../cost/cost.interface';
 
 export type BillingDocument = Billing & Document;
 
@@ -28,6 +29,14 @@ export class Billing {
    */
   @Prop({ type: Number, required: true, min: 0 })
   amountCents: number;
+
+  @Prop({
+    type: String,
+    enum: Object.values(CostCategory),
+    default: CostCategory.other,
+    index: true
+  })
+  category: CostCategory;
 
   @Prop({
     type: String,

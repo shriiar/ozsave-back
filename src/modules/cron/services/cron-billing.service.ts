@@ -9,6 +9,7 @@ import { Billing, BillingDocument } from 'src/modules/billing/billing.model';
 import { Cost } from 'src/modules/cost/cost.model';
 import * as moment from 'moment-timezone';
 import { BillingFrequency } from 'src/modules/billing/billing.interface';
+import { UserCostAnalyticsService } from 'src/modules/user-analytics/services/user-cost-analytics.service';
 
 @Injectable()
 export class CronBillingService {
@@ -18,7 +19,7 @@ export class CronBillingService {
         @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
         @InjectConnection() private readonly connection: mongoose.Connection,
         private readonly balanceService: BalanceService,
-        private readonly analyticsService: AnalyticsService,
+        private readonly userCostAnalyticsService: UserCostAnalyticsService,
     ) { }
 
     private readonly logger = new Logger(CronBillingService.name);
@@ -92,6 +93,7 @@ export class CronBillingService {
                 updatedBy: billing.addedBy,
                 sharedBy: billing.sharedBy,
                 amountCents: billing.amountCents,
+                category: billing.category,
                 house: billing.house,
                 files: billing.files,
                 notes: billing.notes,
@@ -116,12 +118,26 @@ export class CronBillingService {
             );
 
             // 3) Analytics
-            await this.analyticsService.onCostAdd(
+            // await this.analyticsService.onCostAdd(
+            //     {
+            //         house: cost.house,
+            //         paidBy: cost.paidBy,
+            //         date: cost.date,
+            //         amountCents: cost.amountCents,
+            //     },
+            //     session,
+            // );
+
+            // analytics
+            await this.userCostAnalyticsService.onCostAdd(
                 {
-                    house: cost.house,
-                    paidBy: cost.paidBy,
-                    date: cost.date,
+                    userId: cost.paidBy,       // analytics tied to payer
+                    houseId: cost.house,
                     amountCents: cost.amountCents,
+                    category: cost.category,
+                    date: cost.date,
+                    // tags: cost.tags ?? [],      // once you add tags to cost
+                    // source: cost.source ?? undefined,
                 },
                 session,
             );

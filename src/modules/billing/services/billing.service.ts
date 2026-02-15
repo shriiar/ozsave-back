@@ -536,6 +536,7 @@ export class BillingService {
             const billing = new this.billingModel({
                 name: body.name,
                 amountCents,
+                category: body.category,
                 frequency: body.frequency,
                 startDate: start.toDate(),
                 nextRunAt: nextRunAtMoment.toDate(),

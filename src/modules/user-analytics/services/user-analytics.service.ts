@@ -75,7 +75,7 @@ export class UserAnalyticsService {
 
         return { dayKey, costCents, manualCents, estimateCents, netCents };
       });
-
+      
       return {
         rows,
         totals: {
@@ -851,31 +851,25 @@ export class UserAnalyticsService {
   }
 
   // -------------------- Utilities --------------------
-  private buildCostCategoryPie(categoryCents: Record<string, number>, totalCostCents: number) {
+  private buildCostCategoryPie(
+    categoryCents: Record<string, number>,
+    totalCostCents: number
+  ) {
     const rows = Object.entries(categoryCents)
-      .map(([category, cents]) => ({ category, cents: Number(cents) || 0 }))
+      .map(([category, cents]) => ({
+        category,
+        cents: Number(cents) || 0,
+      }))
       .filter((x) => x.cents > 0)
       .sort((a, b) => b.cents - a.cents);
-
-    if (rows.length === 0) return [];
-
-    const otherThreshold = 0.05;
-    const otherCutoff = Math.floor(totalCostCents * otherThreshold);
-
-    let otherCents = 0;
-    const kept: { category: string; cents: number }[] = [];
-
-    for (const r of rows) {
-      if (r.cents < otherCutoff) otherCents += r.cents;
-      else kept.push(r);
-    }
-
-    if (otherCents > 0) kept.push({ category: 'Other', cents: otherCents });
-
-    return kept.map((r) => ({
+  
+    return rows.map((r) => ({
       category: r.category,
       amount: this.toDollars(r.cents),
-      percent: totalCostCents > 0 ? Number(((r.cents / totalCostCents) * 100).toFixed(1)) : 0,
+      percent:
+        totalCostCents > 0
+          ? Number(((r.cents / totalCostCents) * 100).toFixed(1))
+          : 0,
     }));
   }
 

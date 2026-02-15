@@ -1,4 +1,5 @@
 import { Types } from 'mongoose';
+import { CostCategory } from '../cost/cost.interface';
 
 export enum BillingFrequency {
   weekly = 'weekly',
@@ -20,6 +21,8 @@ export interface IBilling {
 
   // stored cents
   amountCents: number;
+
+  category: CostCategory;
 
   // virtual in dollars (optional when you read via toJSON/toObject)
   amount?: number;

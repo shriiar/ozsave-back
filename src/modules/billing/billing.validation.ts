@@ -16,6 +16,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Types } from 'mongoose';
+import { CostCategory } from '../cost/cost.interface';
 
 // Keep enum consistent with your Billing schema
 export enum BillingFrequency {
@@ -61,6 +62,13 @@ export class AddBillingDto {
     @Min(0.01, { message: 'Amount must be greater than 0' })
     @IsNotEmpty({ message: 'Amount is required' })
     amount: number;
+
+    @IsEnum(CostCategory)
+    @ApiProperty({
+        enum: CostCategory,
+        example: CostCategory.groceries
+    })
+    category: CostCategory;
 
     @ApiProperty({
         example: BillingFrequency.monthly,
@@ -143,58 +151,66 @@ export class EditBillingDto {
     @MinLength(3, { message: 'Billing name must be at least 3 characters long' })
     @MaxLength(20, { message: 'Billing name must be at most 20 characters long' })
     name?: string;
-  
+
     @ApiProperty({ example: 19.99, required: false })
     @IsOptional()
     @IsNumber({}, { message: 'Amount must be a number' })
     @Min(0.01, { message: 'Amount must be greater than 0' })
     amount?: number;
-  
+
+    @IsEnum(CostCategory)
+    @IsOptional()
     @ApiProperty({
-      example: '2025-12-31',
-      required: false,
-      description: 'Optional end date in YYYY-MM-DD (or ISO) format',
+        enum: CostCategory,
+        example: CostCategory.groceries
+    })
+    category?: CostCategory;
+
+    @ApiProperty({
+        example: '2025-12-31',
+        required: false,
+        description: 'Optional end date in YYYY-MM-DD (or ISO) format',
     })
     @IsOptional()
     @IsString({ message: 'endDate must be a valid date string' })
     endDate?: string | null;
-  
+
     @ApiProperty({
-      example: true,
-      required: false,
-      description: 'Set to false to pause the subscription',
+        example: true,
+        required: false,
+        description: 'Set to false to pause the subscription',
     })
     @IsOptional()
     @IsBoolean({ message: 'isActive must be a boolean value' })
     isActive?: boolean;
-  
+
     @ApiProperty({
-      example: '67f8f074d8a2b96fbcf69c04',
-      required: false,
+        example: '67f8f074d8a2b96fbcf69c04',
+        required: false,
     })
     @IsOptional()
     @IsMongoId({ message: 'paidBy must be a valid Mongo ID' })
     paidBy?: string | Types.ObjectId;
-  
+
     @ApiProperty({
-      example: ['67f8f074d8a2b96fbcf69c04', '684e997c12adca8d67558b6a'],
-      required: false,
-      description: 'Users sharing this billing going forward',
+        example: ['67f8f074d8a2b96fbcf69c04', '684e997c12adca8d67558b6a'],
+        required: false,
+        description: 'Users sharing this billing going forward',
     })
     @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
     @ArrayMinSize(1, { message: 'At least one user must be included in sharedBy' })
     @IsMongoId({
-      each: true,
-      message: 'Each ID in sharedBy must be a valid Mongo ID',
+        each: true,
+        message: 'Each ID in sharedBy must be a valid Mongo ID',
     })
     sharedBy?: (string | Types.ObjectId)[];
-  
+
     @ApiProperty({
-      example: 'Shared internet for flat',
-      required: false,
+        example: 'Shared internet for flat',
+        required: false,
     })
     @IsOptional()
     @IsString({ message: 'Notes must be a string' })
     notes?: string;
-  }
+}

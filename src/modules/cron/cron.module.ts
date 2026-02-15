@@ -4,13 +4,14 @@ import { UsersModule } from '../users/user/users.module';
 import { BalanceModule } from '../balance/balance.module';
 import { AnalyticsModule } from '../analytics/analytics.module';
 import { CronBillingService } from './services/cron-billing.service';
+import { UserAnalyticsModule } from '../user-analytics/user-analytics.module';
 
 @Module({
     imports: [
         DatabaseModule,
         UsersModule,
         BalanceModule,
-        AnalyticsModule
+        UserAnalyticsModule,
     ],
     controllers: [],
     providers: [CronBillingService],

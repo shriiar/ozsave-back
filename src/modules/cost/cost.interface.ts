@@ -14,6 +14,7 @@ export interface ICost {
     paidBy: Types.ObjectId;
     sharedBy: Types.ObjectId[];
     amountCents: number;
+    category: CostCategory;
     files?: IFile[];
     notes?: string | null;
     addedBy: Types.ObjectId;
