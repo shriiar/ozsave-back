@@ -23,32 +23,69 @@ export class CostController {
         private readonly costService: CostService,
     ) { }
 
-    @Get('costs')
+    @Get("costs")
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
-    @ApiQuery({ name: 'paidBy', required: false })
-    @ApiQuery({ name: 'isOnlyUserCost', required: false })
-    @ApiQuery({ name: 'from', required: false })
-    @ApiQuery({ name: 'to', required: false })
-    @ApiQuery({ name: 'sortBy', required: false })
-    @ApiQuery({ name: 'sortOrder', required: false })
+    @ApiQuery({ name: "page", required: false })
+    @ApiQuery({ name: "limit", required: false })
+    @ApiQuery({ name: "cursor", required: false, description: "Base64 cursor token for infinite scroll" })
+    @ApiQuery({ name: "paidBy", required: false })
+    @ApiQuery({ name: "isOnlyUserCost", required: false })
+    @ApiQuery({ name: "from", required: false })
+    @ApiQuery({ name: "to", required: false })
+    @ApiQuery({ name: "sortBy", required: false })
+    @ApiQuery({ name: "sortOrder", required: false })
     async getCosts(
-        @Query('page') pageNumber: number,
-        @Query('limit') rowsPerPage: number,
-        @Query('paidBy') paidBy: string | Types.ObjectId,
-        @Query('isOnlyUserCost') isOnlyUserCost: boolean,
-        @Query('from') from: Date,
-        @Query('to') to: Date,
-        @Query('sortBy') sortBy: string,
-        @Query('sortOrder') sortOrder: number,
-        @CurrentUser() user: IUser,
+      @Query("page") pageRaw: string,
+      @Query("limit") limitRaw: string,
+      @Query("cursor") cursor: string,
+    
+      @Query("paidBy") paidBy: string | Types.ObjectId,
+      @Query("isOnlyUserCost") isOnlyUserCostRaw: string,
+      @Query("from") from: string,
+      @Query("to") to: string,
+    
+      @Query("sortBy") sortBy: string,
+      @Query("sortOrder") sortOrderRaw: string,
+    
+      @CurrentUser() user: IUser
     ) {
-        let filter = {
-            paidBy, isOnlyUserCost, from, to, sortBy, sortOrder
-        }
-        return await this.costService.getCosts(pageNumber, rowsPerPage, filter, user);
+      const page = pageRaw ? Number(pageRaw) : 1;
+      const limit = limitRaw ? Number(limitRaw) : 10;
+    
+      const isOnlyUserCost = isOnlyUserCostRaw === "true" || isOnlyUserCostRaw === "1";
+      const sortOrder = sortOrderRaw ? Number(sortOrderRaw) : -1;
+    
+      const filter = {
+        cursor,
+        paidBy,
+        isOnlyUserCost,
+        from,
+        to,
+        sortBy,
+        sortOrder,
+      };
+    
+      // ✅ IMPORTANT: cursor can be "" sometimes; normalize it
+      const cursorClean = typeof cursor === "string" ? cursor.trim() : "";
+    
+      // ✅ cursor mode when:
+      // - cursor exists (next pages), OR
+      // - page is NOT provided (mobile first page)
+      const isCursorMode = !!cursorClean || !pageRaw;
+    
+      console.log(isCursorMode);
+    
+      if (isCursorMode) {
+        // ✅ PASS cursor into service
+        return await this.costService.getCostsCursor(limit, filter, user, cursorClean || undefined);
+      }
+    
+      // web page/limit
+      return await this.costService.getCosts(page, limit, filter, user);
     }
 
+    
     @Get('cost/:costId')
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)

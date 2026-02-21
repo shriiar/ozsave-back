@@ -143,6 +143,104 @@ export class CostService {
         return res;
     }
 
+    async getCostsCursor(
+        limit: number,
+        filter: any,
+        user: IUser,
+        cursor?: string
+    ) {
+        limit = Number(limit) || 10;
+
+        let { paidBy, isOnlyUserCost, from, to } = filter;
+
+        // same date logic you already have
+        if (from) from = moment.tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE).startOf("day").toDate();
+        if (to) to = moment.tz(to, "YYYY-MM-DD", DEFAULT_TIMEZONE).endOf("day").toDate();
+
+        const today = moment.tz(DEFAULT_TIMEZONE);
+        if (!from && to) from = today.startOf("day").toDate();
+        if (from && !to) to = today.endOf("day").toDate();
+
+        const searchCond: any[] = [];
+
+        // Always restrict to THIS user's relevant costs
+        searchCond.push({
+            $or: [
+                { paidBy: new Types.ObjectId(user._id) },
+                { sharedBy: new Types.ObjectId(user._id) },
+            ],
+        });
+
+        if (from) searchCond.push({ date: { $gte: from } });
+        if (to) searchCond.push({ date: { $lte: to } });
+
+        if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
+        if (isOnlyUserCost) searchCond.push({ paidBy: new Types.ObjectId(user._id) });
+
+        // ✅ cursor: load "older" than last _id (stable)
+        const { lastId } = this.decodeCursor(cursor);
+        if (lastId) {
+            searchCond.push({ _id: { $lt: new Types.ObjectId(lastId) } });
+        }
+
+        const matchStage = {
+            $match: {
+                ...(searchCond.length && { $and: searchCond }),
+                house: new Types.ObjectId(user.house),
+            },
+        };
+
+        const data = await this.costModel.aggregate([
+            matchStage,
+            {
+                $addFields: {
+                    userShare: {
+                        $cond: {
+                            if: { $in: [new Types.ObjectId(user._id), "$sharedBy"] },
+                            then: {
+                                $round: [
+                                    {
+                                        $divide: [
+                                            { $divide: ["$amountCents", 100] },
+                                            { $size: "$sharedBy" },
+                                        ],
+                                    },
+                                    2,
+                                ],
+                            },
+                            else: 0,
+                        },
+                    },
+                },
+            },
+            {
+                $project: {
+                    _id: 1,
+                    name: 1,
+                    date: 1,
+                    amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
+                    amountCents: 1,
+                    userShare: 1,
+                },
+            },
+            { $sort: { _id: -1 } },
+            { $limit: limit + 1 },
+        ]);
+
+        const hasMore = data.length > limit;
+        const sliced = hasMore ? data.slice(0, limit) : data;
+
+        const last = sliced.length > 0 ? String(sliced[sliced.length - 1]._id) : null;
+
+        console.log(data.length)
+
+        return {
+            data: sliced,
+            nextCursor: last ? this.encodeCursor(last) : null,
+            hasMore,
+        };
+    }
+
     async getSingleCost(costId: string, user: IUser) {
 
         const cost = await this.costModel.findOne({
@@ -429,4 +527,26 @@ export class CostService {
 
         return Array.from(uniqueUserIds);
     };
+
+    // cursor support for mobile 
+    decodeCursor(cursor?: string): { lastId?: string } {
+        if (!cursor) return {};
+
+        if (Types.ObjectId.isValid(cursor)) return { lastId: cursor };
+
+        try {
+            const json = Buffer.from(cursor, "base64").toString("utf8");
+            const parsed = JSON.parse(json);
+            if (parsed?.lastId && Types.ObjectId.isValid(parsed.lastId)) {
+                return { lastId: parsed.lastId };
+            }
+        } catch {
+            // ignore
+        }
+        return {};
+    }
+
+    encodeCursor(lastId: string) {
+        return Buffer.from(JSON.stringify({ lastId }), "utf8").toString("base64");
+    }
 }
