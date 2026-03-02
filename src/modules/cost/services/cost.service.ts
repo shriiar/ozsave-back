@@ -149,9 +149,28 @@ export class CostService {
         user: IUser,
         cursor?: string
     ) {
+
+        console.log(filter)
         limit = Number(limit) || 10;
 
-        let { paidBy, isOnlyUserCost, from, to } = filter;
+        let {
+            paidBy,
+            isOnlyUserCost,
+            from,
+            to,
+            sortBy = "date",
+            sortOrder = -1,
+        } = filter;
+
+        sortOrder = Number(sortOrder) === 1 ? 1 : -1;
+
+        const sortFieldMap: Record<string, string> = {
+            date: "date",
+            amount: "amountCents",
+            name: "name",
+        };
+
+        const sortField = sortFieldMap[sortBy] ?? "date";
 
         // same date logic you already have
         if (from) from = moment.tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE).startOf("day").toDate();
@@ -177,7 +196,7 @@ export class CostService {
         if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
         if (isOnlyUserCost) searchCond.push({ paidBy: new Types.ObjectId(user._id) });
 
-        console.log("Search conditions:", searchCond);
+        console.log("Search conditions:", JSON.stringify(searchCond, null, 2));
 
         const { lastId } = this.decodeCursor(cursor);
         if (lastId) {
@@ -224,7 +243,7 @@ export class CostService {
                     userShare: 1,
                 },
             },
-            { $sort: { _id: -1 } },
+            { $sort: { [sortField]: sortOrder, _id: -1 } },
             { $limit: limit + 1 },
         ]);
 
