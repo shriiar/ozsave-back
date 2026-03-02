@@ -131,8 +131,6 @@ export class SettlementService {
             //     throw new Error("No existing balance to settle");
             // }
 
-            // console.log(existingBalance);
-
             // if (existingBalance && existingBalance.amountCents < toCents(body.amount)) {
             //     throw new Error("Settlement amount exceeds existing balance");
             // }

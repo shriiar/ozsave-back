@@ -25,7 +25,6 @@ export class ValidateRequestMiddleware implements NestMiddleware {
   // constructor() { }
 
   use(req: Request, res: Response, next: NextFunction) {
-    // console.log('Request...', req.url);
     next();
   }
 }

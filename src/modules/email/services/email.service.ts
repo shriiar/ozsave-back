@@ -54,11 +54,8 @@ export class EmailService {
               htmlContent || `<h1>Hello ${toName || ''}</h1><p>Test email.</p>`;
           }
 
-        // console.log('Payload being sent to Brevo:', JSON.stringify(sendSmtpEmail, null, 2));
-
         try {
             const data = await this.apiInstance.sendTransacEmail(sendSmtpEmail);
-            console.log('Brevo sent OK:', data);
             return data;
         } catch (err: any) {
             console.error(

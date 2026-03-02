@@ -52,7 +52,6 @@ export class CronBillingService {
         this.logger.log(`Found ${dueBillings.length} billing(s) due today`);
 
         for (const billing of dueBillings) {
-            console.log(billing);
             await this.processSingleBilling(billing, today);
         }
     }

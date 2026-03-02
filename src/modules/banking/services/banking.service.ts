@@ -322,8 +322,6 @@ export class BankingService {
   //       }),
   //     ]);
 
-  //     console.log(connRes, accRes);
-
   //     const connections = connRes.data?.data ?? connRes.data ?? [];
   //     const accounts = accRes.data?.data ?? accRes.data ?? [];
 

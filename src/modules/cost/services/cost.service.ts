@@ -177,7 +177,8 @@ export class CostService {
         if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
         if (isOnlyUserCost) searchCond.push({ paidBy: new Types.ObjectId(user._id) });
 
-        // ✅ cursor: load "older" than last _id (stable)
+        console.log("Search conditions:", searchCond);
+
         const { lastId } = this.decodeCursor(cursor);
         if (lastId) {
             searchCond.push({ _id: { $lt: new Types.ObjectId(lastId) } });
@@ -231,8 +232,6 @@ export class CostService {
         const sliced = hasMore ? data.slice(0, limit) : data;
 
         const last = sliced.length > 0 ? String(sliced[sliced.length - 1]._id) : null;
-
-        console.log(data.length)
 
         return {
             data: sliced,

@@ -343,6 +343,8 @@ export class AdminService {
     // drop collection
     async dropCollections() {
 
+        return;
+
         const collectionsToDrop = [
             COLLECTIONS.analytics,
             COLLECTIONS.balances,

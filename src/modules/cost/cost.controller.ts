@@ -74,8 +74,6 @@ export class CostController {
       // - page is NOT provided (mobile first page)
       const isCursorMode = !!cursorClean || !pageRaw;
     
-      console.log(isCursorMode);
-    
       if (isCursorMode) {
         // ✅ PASS cursor into service
         return await this.costService.getCostsCursor(limit, filter, user, cursorClean || undefined);

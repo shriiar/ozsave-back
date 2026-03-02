@@ -53,8 +53,6 @@ export class AuthService {
 			session.endSession();
 		}
 
-		// console.log(envConfig().BREVO_VERIFICATION_TEMPLATE_ID);
-
 		// AFTER COMMIT (safe)
 		try {
 			await this.emailService.sendEmail({
@@ -129,7 +127,6 @@ export class AuthService {
 			createdAt: user.createdAt,
 			updatedAt: user.updatedAt,
 		}
-		console.log(accessToken, userData);
 		return { accessToken };
 	}
 
