@@ -21,28 +21,50 @@ export class IncomeController {
     ) { }
 
     // income.controller.ts
-    @Get('incomes')
+    @Get("incomes")
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
-    @ApiQuery({ name: 'name', required: false })
-    @ApiQuery({ name: 'source', required: false })
-    @ApiQuery({ name: 'from', required: false })
-    @ApiQuery({ name: 'to', required: false })
-    @ApiQuery({ name: 'sortBy', required: false })
-    @ApiQuery({ name: 'sortOrder', required: false })
+    @ApiQuery({ name: "page", required: false })
+    @ApiQuery({ name: "limit", required: false })
+    @ApiQuery({ name: "cursor", required: false, description: "Base64 cursor token for infinite scroll" })
+    @ApiQuery({ name: "name", required: false })
+    @ApiQuery({ name: "source", required: false })
+    @ApiQuery({ name: "from", required: false })
+    @ApiQuery({ name: "to", required: false })
+    @ApiQuery({ name: "sortBy", required: false })
+    @ApiQuery({ name: "sortOrder", required: false })
     async getIncomes(
-        @Query('page') pageNumber: number,
-        @Query('limit') rowsPerPage: number,
-        @Query('name') name: string,
-        @Query('source') source: string,
-        @Query('from') from: Date,
-        @Query('to') to: Date,
-        @Query('sortBy') sortBy: string,
-        @Query('sortOrder') sortOrder: number,
-        @CurrentUser() user: IUser,
+      @Query("page") pageRaw: string,
+      @Query("limit") limitRaw: string,
+      @Query("cursor") cursor: string,
+    
+      @Query("name") name: string,
+      @Query("source") source: string,
+      @Query("from") from: string, // keep string, parse in service like costs
+      @Query("to") to: string,
+    
+      @Query("sortBy") sortBy: string,
+      @Query("sortOrder") sortOrderRaw: string,
+    
+      @CurrentUser() user: IUser
     ) {
-        const filter = { name, source, from, to, sortBy, sortOrder };
-        return await this.incomeService.getIncomes(pageNumber, rowsPerPage, filter, user);
+      const page = pageRaw ? Number(pageRaw) : 1;
+      const limit = limitRaw ? Number(limitRaw) : 10;
+      const sortOrder = sortOrderRaw ? Number(sortOrderRaw) : -1;
+    
+      const filter = { cursor, name, source, from, to, sortBy, sortOrder };
+    
+      const cursorClean = typeof cursor === "string" ? cursor.trim() : "";
+    
+      const isCursorMode = !!cursorClean || !pageRaw;
+
+      console.log(isCursorMode)
+    
+      if (isCursorMode) {
+        return await this.incomeService.getIncomesCursor(limit, filter, user, cursorClean || undefined);
+      }
+    
+      return await this.incomeService.getIncomes(page, limit, filter, user);
     }
 
     @Get('income/:id')

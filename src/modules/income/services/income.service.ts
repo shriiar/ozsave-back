@@ -15,327 +15,450 @@ import { UserIncomeAnalyticsService } from 'src/modules/user-analytics/services/
 @Injectable()
 export class IncomeService {
 
-    constructor(
-        @InjectModel(Income.name) private readonly incomeModel: Model<Income>,
-        @InjectConnection() private readonly connection: mongoose.Connection,
-        // private readonly balanceService: BalanceService,
-        private readonly userIncomeAnalyticsService: UserIncomeAnalyticsService,
-        private readonly commonService: CommonService,
-    ) { }
+  constructor(
+    @InjectModel(Income.name) private readonly incomeModel: Model<Income>,
+    @InjectConnection() private readonly connection: mongoose.Connection,
+    // private readonly balanceService: BalanceService,
+    private readonly userIncomeAnalyticsService: UserIncomeAnalyticsService,
+    private readonly commonService: CommonService,
+  ) { }
 
-    async getIncomes(page: number, limit: number, filter: any, user: IUser) {
-        page = page || 1;
-        limit = limit || 10;
-        const skip = (page - 1) * limit;
+  async getIncomes(page: number, limit: number, filter: any, user: IUser) {
+    page = page || 1;
+    limit = limit || 10;
+    const skip = (page - 1) * limit;
 
-        let { name, source, from, to, sortBy, sortOrder } = filter;
+    let { name, source, from, to, sortBy, sortOrder } = filter;
 
-        // Parse dates in user timezone (same as costs)
-        if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
-        if (to) to = moment.tz(to, 'YYYY-MM-DD', DEFAULT_TIMEZONE).endOf('day').toDate();
+    // Parse dates in user timezone (same as costs)
+    if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
+    if (to) to = moment.tz(to, 'YYYY-MM-DD', DEFAULT_TIMEZONE).endOf('day').toDate();
 
-        const today = moment.tz(DEFAULT_TIMEZONE);
-        if (!from && to) from = today.startOf('day').toDate();
-        if (from && !to) to = today.endOf('day').toDate();
+    const today = moment.tz(DEFAULT_TIMEZONE);
+    if (!from && to) from = today.startOf('day').toDate();
+    if (from && !to) to = today.endOf('day').toDate();
 
-        const searchCond: any[] = [];
+    const searchCond: any[] = [];
 
-        if (from) searchCond.push({ date: { $gte: from } });
-        if (to) searchCond.push({ date: { $lte: to } });
+    if (from) searchCond.push({ date: { $gte: from } });
+    if (to) searchCond.push({ date: { $lte: to } });
 
-        if (source) searchCond.push({ source });
+    if (source) searchCond.push({ source });
 
-        if (name) {
-            searchCond.push({
-                name: { $regex: String(name).trim(), $options: 'i' },
-            });
-        }
-
-        // IMPORTANT: income belongs to current user
-        searchCond.push({ addedBy: new Types.ObjectId(user._id) });
-
-        const matchStage = {
-            $match: {
-                ...(searchCond.length && { $and: searchCond }),
-                house: new Types.ObjectId(user.house),
-            },
-        };
-
-        const [res] = await this.incomeModel.aggregate([
-            matchStage,
-
-            // expose dollars like costs
-            {
-                $project: {
-                    _id: 1,
-                    name: 1,
-                    date: 1,
-                    status: 1,
-                    source: 1,
-                    amountCents: 1,
-                    amount: { $round: [{ $divide: ['$amountCents', 100] }, 2] },
-                },
-            },
-
-            {
-                $facet: {
-                    data: [
-                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
-                        { $skip: skip },
-                        { $limit: limit },
-                    ],
-                    total: [{ $count: 'total' }],
-                    amounts: [
-                        // if you want totals for the *returned page* like costs do:
-                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
-                        { $skip: skip },
-                        { $limit: limit },
-                        {
-                            $group: {
-                                _id: null,
-                                totalAmountCents: { $sum: { $ifNull: ['$amountCents', 0] } },
-                            },
-                        },
-                        {
-                            $project: {
-                                _id: 0,
-                                totalAmount: { $round: [{ $divide: ['$totalAmountCents', 100] }, 2] },
-                            },
-                        },
-                    ],
-                },
-            },
-
-            {
-                $project: {
-                    data: 1,
-                    total: { $arrayElemAt: ['$total.total', 0] },
-                    amounts: { $arrayElemAt: ['$amounts', 0] },
-                },
-            },
-        ]);
-
-        return res;
+    if (name) {
+      searchCond.push({
+        name: { $regex: String(name).trim(), $options: 'i' },
+      });
     }
 
-    async getIncomeById(id: string, user: IUser) {
-        if (!Types.ObjectId.isValid(id)) {
-            throw new BadRequestException('Invalid income id');
-        }
+    // IMPORTANT: income belongs to current user
+    searchCond.push({ addedBy: new Types.ObjectId(user._id) });
 
-        const income = await this.incomeModel.aggregate([
+    const matchStage = {
+      $match: {
+        ...(searchCond.length && { $and: searchCond }),
+        house: new Types.ObjectId(user.house),
+      },
+    };
+
+    const [res] = await this.incomeModel.aggregate([
+      matchStage,
+
+      // expose dollars like costs
+      {
+        $project: {
+          _id: 1,
+          name: 1,
+          date: 1,
+          status: 1,
+          source: 1,
+          amountCents: 1,
+          amount: { $round: [{ $divide: ['$amountCents', 100] }, 2] },
+        },
+      },
+
+      {
+        $facet: {
+          data: [
+            { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+            { $skip: skip },
+            { $limit: limit },
+          ],
+          total: [{ $count: 'total' }],
+          amounts: [
+            // if you want totals for the *returned page* like costs do:
+            { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+            { $skip: skip },
+            { $limit: limit },
             {
-                $match: {
-                    _id: new Types.ObjectId(id),
-                    house: new Types.ObjectId(user.house),
-                    addedBy: new Types.ObjectId(user._id),
-                },
+              $group: {
+                _id: null,
+                totalAmountCents: { $sum: { $ifNull: ['$amountCents', 0] } },
+              },
             },
             {
-                $project: {
-                    _id: 1,
-                    name: 1,
-                    date: 1,
-                    tags: 1,
-                    source: 1,
-                    notes: 1,
-                    amountCents: 1,
-                    amount: {
-                        $round: [{ $divide: ['$amountCents', 100] }, 2],
-                    },
-                    createdAt: 1,
-                    updatedAt: 1,
-                },
+              $project: {
+                _id: 0,
+                totalAmount: { $round: [{ $divide: ['$totalAmountCents', 100] }, 2] },
+              },
             },
-        ]);
+          ],
+        },
+      },
 
-        if (!income.length) {
-            throw new NotFoundException('Income not found');
-        }
+      {
+        $project: {
+          data: 1,
+          total: { $arrayElemAt: ['$total.total', 0] },
+          amounts: { $arrayElemAt: ['$amounts', 0] },
+        },
+      },
+    ]);
 
-        return income[0];
+    return res;
+  }
+
+  async getIncomesCursor(
+    limit: number,
+    filter: any,
+    user: IUser,
+    cursor?: string
+  ) {
+    limit = Number(limit) || 10;
+
+    let {
+      name,
+      source,
+      from,
+      to,
+      sortBy = "date",
+      sortOrder = -1,
+    } = filter;
+
+    sortOrder = Number(sortOrder) === 1 ? 1 : -1;
+
+    // ✅ IMPORTANT: Your cursor logic is only safe with stable ordering.
+    // If you keep _id-based cursor, best is to force date sort in cursor mode.
+    // Otherwise you WILL get duplicates/skips.
+    const cursorSafeSortBy = "date";
+    sortBy = cursorSafeSortBy;
+
+    const sortFieldMap: Record<string, string> = {
+      date: "date",
+      amount: "amountCents",
+      name: "name",
+    };
+
+    const sortField = sortFieldMap[sortBy] ?? "date";
+
+    // parse from/to like costs
+    if (from) from = moment.tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE).startOf("day").toDate();
+    if (to) to = moment.tz(to, "YYYY-MM-DD", DEFAULT_TIMEZONE).endOf("day").toDate();
+
+    const today = moment.tz(DEFAULT_TIMEZONE);
+    if (!from && to) from = today.startOf("day").toDate();
+    if (from && !to) to = today.endOf("day").toDate();
+
+    const searchCond: any[] = [];
+
+    // house restriction (same as cost)
+    searchCond.push({ house: new Types.ObjectId(user.house) });
+
+    if (from) searchCond.push({ date: { $gte: from } });
+    if (to) searchCond.push({ date: { $lte: to } });
+
+    if (source && source !== "all") searchCond.push({ source });
+
+    if (name && String(name).trim()) {
+      searchCond.push({ name: { $regex: String(name).trim(), $options: "i" } });
     }
 
-    async addIncome(body: AddIncomeDto, user: IUser) {
-        if (!user.house) {
-            throw new BadRequestException('User has no house');
-        }
-
-        const session = await this.connection.startSession();
-
-        try {
-            session.startTransaction();
-
-            // cents calc (same style as costs)
-            const raw = Number(body.amount);
-            if (!Number.isFinite(raw)) {
-                throw new BadRequestException('Amount must be a valid number');
-            }
-            const amountCents = Math.round(Number(raw.toFixed(2)) * 100);
-
-            const income = new this.incomeModel({
-                name: body.name,
-                amountCents,
-                date: body.date ? new Date(body.date) : new Date(),
-                source: body.source ?? 'manual',
-                tags: body.tags ?? [],
-                files: [],
-                notes: body.notes ?? null,
-
-                addedBy: new Types.ObjectId(user._id),
-                updatedBy: new Types.ObjectId(user._id),
-                house: new Types.ObjectId(user.house),
-            });
-
-            await income.save({ session });
-
-            // user analytics: income added
-            await this.userIncomeAnalyticsService.onIncomeAdd(
-                {
-                    userId: income.addedBy,
-                    houseId: income.house,
-                    amountCents: income.amountCents,
-                    date: income.date,
-                    tags: income.tags,
-                    source: income.source,
-                },
-                session,
-            );
-
-            await session.commitTransaction();
-            return income;
-        } catch (error) {
-            await session.abortTransaction();
-            throw error;
-        } finally {
-            session.endSession();
-        }
+    // cursor: reuse your encode/decode (same as cost service)
+    const { lastId } = this.decodeCursor(cursor);
+    if (lastId) {
+      searchCond.push({ _id: { $lt: new Types.ObjectId(lastId) } });
     }
 
-    async editIncome(incomeId: string, body: EditIncomeDto, user: IUser) {
-        const session = await this.connection.startSession();
-      
-        try {
-          session.startTransaction();
-      
-          const income = await this.incomeModel.findOne({
-            _id: new Types.ObjectId(incomeId),
-            house: new Types.ObjectId(user.house),
-            addedBy: new Types.ObjectId(user._id), // HARD RULE: can only edit own income
-          }).session(session);
-      
-          if (!income) throw new BadRequestException('Invalid request');
-      
-          // snapshot BEFORE changes for user analytics
-          const oldSnap = {
-            amountCents: income.amountCents,
-            date: income.date,
-            tags: income.tags ?? [],
-            source: income.source,
-          };
-      
-          const updateDto: any = this.commonService.buildUpdateFields<EditIncomeDto>(
-            body,
-            income as any,
-          );
-          if (!updateDto) throw new BadRequestException('No fields to update');
-      
-          // never allow these from client
-          delete updateDto.addedBy;
-          delete updateDto.house;
-      
-          if (updateDto.amount != null) {
-            updateDto.amountCents = toCents(updateDto.amount);
-            delete updateDto.amount;
-          }
-      
-          Object.assign(income, updateDto, {
-            updatedBy: new Types.ObjectId(user._id),
-            updatedAt: new Date(),
-          });
-      
-          await income.save({ session });
-      
-          // snapshot AFTER changes
-          const newSnap = {
-            amountCents: income.amountCents,
-            date: income.date,
-            tags: income.tags ?? [],
-            source: income.source,
-          };
-      
-          // user analytics: reflect edit (reverse old, apply new inside service)
-          await this.userIncomeAnalyticsService.onIncomeEdit(
-            {
-              userId: income.addedBy,
-              houseId: income.house,
-              old: oldSnap,
-              next: newSnap,
-            },
-            session,
-          );
-      
-          await session.commitTransaction();
-          return income;
-        } catch (error) {
-          await session.abortTransaction();
-          throw error;
-        } finally {
-          session.endSession();
-        }
+    const matchStage = {
+      $match: {
+        ...(searchCond.length ? { $and: searchCond } : {}),
+      },
+    };
+
+    const data = await this.incomeModel.aggregate([
+      matchStage,
+      {
+        $project: {
+          _id: 1,
+          name: 1,
+          date: 1,
+          source: 1,
+          status: 1,
+          tags: 1,
+          amountCents: 1,
+          amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
+        },
+      },
+      { $sort: { [sortField]: sortOrder, _id: -1 } },
+      { $limit: limit + 1 },
+    ]);
+
+    const hasMore = data.length > limit;
+    const sliced = hasMore ? data.slice(0, limit) : data;
+
+    const last = sliced.length > 0 ? String(sliced[sliced.length - 1]._id) : null;
+
+    // OPTIONAL: amounts for this page (like your income page total UI)
+    const totalAmount = sliced.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+
+    return {
+      data: sliced,
+      nextCursor: last ? this.encodeCursor(last) : null,
+      hasMore,
+      amounts: { totalAmount: Number(totalAmount.toFixed(2)) },
+    };
+  }
+
+  async getIncomeById(id: string, user: IUser) {
+    if (!Types.ObjectId.isValid(id)) {
+      throw new BadRequestException('Invalid income id');
+    }
+
+    const income = await this.incomeModel.aggregate([
+      {
+        $match: {
+          _id: new Types.ObjectId(id),
+          house: new Types.ObjectId(user.house),
+          addedBy: new Types.ObjectId(user._id),
+        },
+      },
+      {
+        $project: {
+          _id: 1,
+          name: 1,
+          date: 1,
+          tags: 1,
+          source: 1,
+          notes: 1,
+          amountCents: 1,
+          amount: {
+            $round: [{ $divide: ['$amountCents', 100] }, 2],
+          },
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+    ]);
+
+    if (!income.length) {
+      throw new NotFoundException('Income not found');
+    }
+
+    return income[0];
+  }
+
+  async addIncome(body: AddIncomeDto, user: IUser) {
+    if (!user.house) {
+      throw new BadRequestException('User has no house');
+    }
+
+    const session = await this.connection.startSession();
+
+    try {
+      session.startTransaction();
+
+      // cents calc (same style as costs)
+      const raw = Number(body.amount);
+      if (!Number.isFinite(raw)) {
+        throw new BadRequestException('Amount must be a valid number');
+      }
+      const amountCents = Math.round(Number(raw.toFixed(2)) * 100);
+
+      const income = new this.incomeModel({
+        name: body.name,
+        amountCents,
+        date: body.date ? new Date(body.date) : new Date(),
+        source: body.source ?? 'manual',
+        tags: body.tags ?? [],
+        files: [],
+        notes: body.notes ?? null,
+
+        addedBy: new Types.ObjectId(user._id),
+        updatedBy: new Types.ObjectId(user._id),
+        house: new Types.ObjectId(user.house),
+      });
+
+      await income.save({ session });
+
+      // user analytics: income added
+      await this.userIncomeAnalyticsService.onIncomeAdd(
+        {
+          userId: income.addedBy,
+          houseId: income.house,
+          amountCents: income.amountCents,
+          date: income.date,
+          tags: income.tags,
+          source: income.source,
+        },
+        session,
+      );
+
+      await session.commitTransaction();
+      return income;
+    } catch (error) {
+      await session.abortTransaction();
+      throw error;
+    } finally {
+      session.endSession();
+    }
+  }
+
+  async editIncome(incomeId: string, body: EditIncomeDto, user: IUser) {
+    const session = await this.connection.startSession();
+
+    try {
+      session.startTransaction();
+
+      const income = await this.incomeModel.findOne({
+        _id: new Types.ObjectId(incomeId),
+        house: new Types.ObjectId(user.house),
+        addedBy: new Types.ObjectId(user._id), // HARD RULE: can only edit own income
+      }).session(session);
+
+      if (!income) throw new BadRequestException('Invalid request');
+
+      // snapshot BEFORE changes for user analytics
+      const oldSnap = {
+        amountCents: income.amountCents,
+        date: income.date,
+        tags: income.tags ?? [],
+        source: income.source,
+      };
+
+      const updateDto: any = this.commonService.buildUpdateFields<EditIncomeDto>(
+        body,
+        income as any,
+      );
+      if (!updateDto) throw new BadRequestException('No fields to update');
+
+      // never allow these from client
+      delete updateDto.addedBy;
+      delete updateDto.house;
+
+      if (updateDto.amount != null) {
+        updateDto.amountCents = toCents(updateDto.amount);
+        delete updateDto.amount;
       }
 
+      Object.assign(income, updateDto, {
+        updatedBy: new Types.ObjectId(user._id),
+        updatedAt: new Date(),
+      });
 
-      async deleteIncome(incomeId: string, user: IUser) {
-        const session = await this.connection.startSession();
-      
-        try {
-          session.startTransaction();
-      
-          const income = await this.incomeModel.findOne({
-            _id: new Types.ObjectId(incomeId),
-            house: new Types.ObjectId(user.house),
-            addedBy: new Types.ObjectId(user._id), // only owner can delete
-          }).session(session);
-      
-          if (!income) {
-            throw new BadRequestException('Invalid request');
-          }
-      
-          // snapshot BEFORE delete for analytics
-          const snap = {
-            userId: new Types.ObjectId(income.addedBy as any),
-            houseId: new Types.ObjectId(income.house as any),
-            amountCents: income.amountCents,
-            date: income.date,
-            tags: income.tags ?? [],
-            source: income.source,
-          };
-      
-          // actually delete the income
-          await income.deleteOne({ session });
-      
-          // user analytics: reverse this income
-          await this.userIncomeAnalyticsService.onIncomeDelete(
-            {
-              userId: snap.userId,
-              houseId: snap.houseId,
-              amountCents: snap.amountCents,
-              date: snap.date,
-              tags: snap.tags,
-              source: snap.source,
-            },
-            session,
-          );
-      
-          await session.commitTransaction();
-      
-          return { deleted: true, id: incomeId };
-        } catch (error) {
-          await session.abortTransaction();
-          throw error;
-        } finally {
-          session.endSession();
-        }
+      await income.save({ session });
+
+      // snapshot AFTER changes
+      const newSnap = {
+        amountCents: income.amountCents,
+        date: income.date,
+        tags: income.tags ?? [],
+        source: income.source,
+      };
+
+      // user analytics: reflect edit (reverse old, apply new inside service)
+      await this.userIncomeAnalyticsService.onIncomeEdit(
+        {
+          userId: income.addedBy,
+          houseId: income.house,
+          old: oldSnap,
+          next: newSnap,
+        },
+        session,
+      );
+
+      await session.commitTransaction();
+      return income;
+    } catch (error) {
+      await session.abortTransaction();
+      throw error;
+    } finally {
+      session.endSession();
+    }
+  }
+
+
+  async deleteIncome(incomeId: string, user: IUser) {
+    const session = await this.connection.startSession();
+
+    try {
+      session.startTransaction();
+
+      const income = await this.incomeModel.findOne({
+        _id: new Types.ObjectId(incomeId),
+        house: new Types.ObjectId(user.house),
+        addedBy: new Types.ObjectId(user._id), // only owner can delete
+      }).session(session);
+
+      if (!income) {
+        throw new BadRequestException('Invalid request');
       }
+
+      // snapshot BEFORE delete for analytics
+      const snap = {
+        userId: new Types.ObjectId(income.addedBy as any),
+        houseId: new Types.ObjectId(income.house as any),
+        amountCents: income.amountCents,
+        date: income.date,
+        tags: income.tags ?? [],
+        source: income.source,
+      };
+
+      // actually delete the income
+      await income.deleteOne({ session });
+
+      // user analytics: reverse this income
+      await this.userIncomeAnalyticsService.onIncomeDelete(
+        {
+          userId: snap.userId,
+          houseId: snap.houseId,
+          amountCents: snap.amountCents,
+          date: snap.date,
+          tags: snap.tags,
+          source: snap.source,
+        },
+        session,
+      );
+
+      await session.commitTransaction();
+
+      return { deleted: true, id: incomeId };
+    } catch (error) {
+      await session.abortTransaction();
+      throw error;
+    } finally {
+      session.endSession();
+    }
+  }
+
+  // cursor support for mobile 
+  decodeCursor(cursor?: string): { lastId?: string } {
+    if (!cursor) return {};
+
+    if (Types.ObjectId.isValid(cursor)) return { lastId: cursor };
+
+    try {
+      const json = Buffer.from(cursor, "base64").toString("utf8");
+      const parsed = JSON.parse(json);
+      if (parsed?.lastId && Types.ObjectId.isValid(parsed.lastId)) {
+        return { lastId: parsed.lastId };
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  }
+
+  encodeCursor(lastId: string) {
+    return Buffer.from(JSON.stringify({ lastId }), "utf8").toString("base64");
+  }
 }
