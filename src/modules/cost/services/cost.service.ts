@@ -149,32 +149,23 @@ export class CostService {
         user: IUser,
         cursor?: string
     ) {
-
-        console.log(filter)
         limit = Number(limit) || 10;
 
-        let {
-            paidBy,
-            isOnlyUserCost,
-            from,
-            to,
-            sortBy = "date",
-            sortOrder = -1,
-        } = filter;
-
+        let { paidBy, isOnlyUserCost, from, to, sortOrder = -1 } = filter;
         sortOrder = Number(sortOrder) === 1 ? 1 : -1;
 
-        const sortFieldMap: Record<string, string> = {
-            date: "date",
-            amount: "amountCents",
-            name: "name",
-        };
+        // Parse date range
+        if (from)
+            from = moment
+                .tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE)
+                .startOf("day")
+                .toDate();
 
-        const sortField = sortFieldMap[sortBy] ?? "date";
-
-        // same date logic you already have
-        if (from) from = moment.tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE).startOf("day").toDate();
-        if (to) to = moment.tz(to, "YYYY-MM-DD", DEFAULT_TIMEZONE).endOf("day").toDate();
+        if (to)
+            to = moment
+                .tz(to, "YYYY-MM-DD", DEFAULT_TIMEZONE)
+                .endOf("day")
+                .toDate();
 
         const today = moment.tz(DEFAULT_TIMEZONE);
         if (!from && to) from = today.startOf("day").toDate();
@@ -182,7 +173,7 @@ export class CostService {
 
         const searchCond: any[] = [];
 
-        // Always restrict to THIS user's relevant costs
+        // Restrict to user-related costs
         searchCond.push({
             $or: [
                 { paidBy: new Types.ObjectId(user._id) },
@@ -194,24 +185,42 @@ export class CostService {
         if (to) searchCond.push({ date: { $lte: to } });
 
         if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
-        if (isOnlyUserCost) searchCond.push({ paidBy: new Types.ObjectId(user._id) });
+        if (isOnlyUserCost)
+            searchCond.push({ paidBy: new Types.ObjectId(user._id) });
 
-        console.log("Search conditions:", JSON.stringify(searchCond, null, 2));
+        // 🔥 Composite cursor (date + _id)
+        const { lastId, lastDateIso } = this.decodeCursorDateId(cursor);
 
-        const { lastId } = this.decodeCursor(cursor);
-        if (lastId) {
-            searchCond.push({ _id: { $lt: new Types.ObjectId(lastId) } });
+        if (lastId && lastDateIso) {
+            const lastObjId = new Types.ObjectId(lastId);
+            const lastDt = new Date(lastDateIso);
+
+            if (Number.isFinite(lastDt.getTime())) {
+                searchCond.push(
+                    sortOrder === -1
+                        ? {
+                            $or: [
+                                { date: { $lt: lastDt } },
+                                { date: lastDt, _id: { $lt: lastObjId } },
+                            ],
+                        }
+                        : {
+                            $or: [
+                                { date: { $gt: lastDt } },
+                                { date: lastDt, _id: { $gt: lastObjId } },
+                            ],
+                        }
+                );
+            }
         }
 
-        const matchStage = {
-            $match: {
-                ...(searchCond.length && { $and: searchCond }),
-                house: new Types.ObjectId(user.house),
-            },
-        };
-
         const data = await this.costModel.aggregate([
-            matchStage,
+            {
+                $match: {
+                    house: new Types.ObjectId(user.house),
+                    ...(searchCond.length ? { $and: searchCond } : {}),
+                },
+            },
             {
                 $addFields: {
                     userShare: {
@@ -243,18 +252,22 @@ export class CostService {
                     userShare: 1,
                 },
             },
-            { $sort: { [sortField]: sortOrder, _id: -1 } },
+            { $sort: { date: sortOrder, _id: sortOrder } },
             { $limit: limit + 1 },
         ]);
 
         const hasMore = data.length > limit;
         const sliced = hasMore ? data.slice(0, limit) : data;
-
-        const last = sliced.length > 0 ? String(sliced[sliced.length - 1]._id) : null;
+        const lastRow = sliced.length ? sliced[sliced.length - 1] : null;
 
         return {
             data: sliced,
-            nextCursor: last ? this.encodeCursor(last) : null,
+            nextCursor: lastRow
+                ? this.encodeCursorDateId(
+                    String(lastRow._id),
+                    new Date(lastRow.date)
+                )
+                : null,
             hasMore,
         };
     }
@@ -566,5 +579,42 @@ export class CostService {
 
     encodeCursor(lastId: string) {
         return Buffer.from(JSON.stringify({ lastId }), "utf8").toString("base64");
+    }
+
+    private encodeCursorDateId(lastId: string, lastDate: Date) {
+        return Buffer.from(
+            JSON.stringify({
+                lastId,
+                lastDateIso: lastDate.toISOString(),
+            }),
+            "utf8"
+        ).toString("base64");
+    }
+
+    private decodeCursorDateId(
+        cursor?: string
+    ): { lastId?: string; lastDateIso?: string } {
+        if (!cursor) return {};
+
+        // Reject raw ObjectId for this endpoint
+        if (Types.ObjectId.isValid(cursor)) return {};
+
+        try {
+            const raw = Buffer.from(cursor, "base64").toString("utf8");
+            const parsed = JSON.parse(raw);
+
+            const lastId = parsed?.lastId;
+            const lastDateIso = parsed?.lastDateIso;
+
+            if (!lastId || !Types.ObjectId.isValid(lastId)) return {};
+            if (!lastDateIso) return {};
+
+            const d = new Date(lastDateIso);
+            if (!Number.isFinite(d.getTime())) return {};
+
+            return { lastId, lastDateIso };
+        } catch {
+            return {};
+        }
     }
 }

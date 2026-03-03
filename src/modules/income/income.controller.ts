@@ -57,8 +57,6 @@ export class IncomeController {
       const cursorClean = typeof cursor === "string" ? cursor.trim() : "";
     
       const isCursorMode = !!cursorClean || !pageRaw;
-
-      console.log(isCursorMode)
     
       if (isCursorMode) {
         return await this.incomeService.getIncomesCursor(limit, filter, user, cursorClean || undefined);
