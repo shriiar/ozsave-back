@@ -16,6 +16,11 @@ import { UserCostAnalyticsService } from 'src/modules/user-analytics/services/us
 // convert dollars to cents
 const toCents = (n: number) => Math.round(Number(n.toFixed(2)) * 100);
 
+type CursorPayload = {
+    lastId: string;
+    lastValue: any;
+};
+
 @Injectable()
 export class CostService {
 
@@ -151,10 +156,26 @@ export class CostService {
     ) {
         limit = Number(limit) || 10;
 
-        let { paidBy, isOnlyUserCost, from, to, sortOrder = -1 } = filter;
+        let {
+            paidBy,
+            isOnlyUserCost,
+            from,
+            to,
+            sortBy = "date",
+            sortOrder = -1,
+        } = filter;
+
         sortOrder = Number(sortOrder) === 1 ? 1 : -1;
 
-        // Parse date range
+        const sortFieldMap: any = {
+            date: "date",
+            amount: "amountCents",
+            name: "name",
+        };
+
+        const sortField = sortFieldMap[sortBy] || "date";
+
+        // Date parsing
         if (from)
             from = moment
                 .tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE)
@@ -173,7 +194,6 @@ export class CostService {
 
         const searchCond: any[] = [];
 
-        // Restrict to user-related costs
         searchCond.push({
             $or: [
                 { paidBy: new Types.ObjectId(user._id) },
@@ -188,33 +208,30 @@ export class CostService {
         if (isOnlyUserCost)
             searchCond.push({ paidBy: new Types.ObjectId(user._id) });
 
-        // 🔥 Composite cursor (date + _id)
-        const { lastId, lastDateIso } = this.decodeCursorDateId(cursor);
+        const decoded = this.decodeCursor(cursor);
 
-        if (lastId && lastDateIso) {
-            const lastObjId = new Types.ObjectId(lastId);
-            const lastDt = new Date(lastDateIso);
+        if (decoded) {
+            const lastObjId = new Types.ObjectId(decoded.lastId);
+            const lastValue = decoded.lastValue;
 
-            if (Number.isFinite(lastDt.getTime())) {
-                searchCond.push(
-                    sortOrder === -1
-                        ? {
-                            $or: [
-                                { date: { $lt: lastDt } },
-                                { date: lastDt, _id: { $lt: lastObjId } },
-                            ],
-                        }
-                        : {
-                            $or: [
-                                { date: { $gt: lastDt } },
-                                { date: lastDt, _id: { $gt: lastObjId } },
-                            ],
-                        }
-                );
-            }
+            searchCond.push(
+                sortOrder === -1
+                    ? {
+                        $or: [
+                            { [sortField]: { $lt: lastValue } },
+                            { [sortField]: lastValue, _id: { $lt: lastObjId } },
+                        ],
+                    }
+                    : {
+                        $or: [
+                            { [sortField]: { $gt: lastValue } },
+                            { [sortField]: lastValue, _id: { $gt: lastObjId } },
+                        ],
+                    }
+            );
         }
 
-        const data = await this.costModel.aggregate([
+        const pipeline: any[] = [
             {
                 $match: {
                     house: new Types.ObjectId(user.house),
@@ -252,21 +269,29 @@ export class CostService {
                     userShare: 1,
                 },
             },
-            { $sort: { date: sortOrder, _id: sortOrder } },
+            {
+                $sort: {
+                    [sortField]: sortOrder,
+                    _id: sortOrder,
+                },
+            },
             { $limit: limit + 1 },
-        ]);
+        ];
+
+        const data = await this.costModel.aggregate(pipeline);
 
         const hasMore = data.length > limit;
         const sliced = hasMore ? data.slice(0, limit) : data;
+
         const lastRow = sliced.length ? sliced[sliced.length - 1] : null;
 
         return {
             data: sliced,
             nextCursor: lastRow
-                ? this.encodeCursorDateId(
-                    String(lastRow._id),
-                    new Date(lastRow.date)
-                )
+                ? this.encodeCursor({
+                    lastId: String(lastRow._id),
+                    lastValue: lastRow[sortField],
+                })
                 : null,
             hasMore,
         };
@@ -559,62 +584,22 @@ export class CostService {
         return Array.from(uniqueUserIds);
     };
 
-    // cursor support for mobile 
-    decodeCursor(cursor?: string): { lastId?: string } {
-        if (!cursor) return {};
-
-        if (Types.ObjectId.isValid(cursor)) return { lastId: cursor };
-
-        try {
-            const json = Buffer.from(cursor, "base64").toString("utf8");
-            const parsed = JSON.parse(json);
-            if (parsed?.lastId && Types.ObjectId.isValid(parsed.lastId)) {
-                return { lastId: parsed.lastId };
-            }
-        } catch {
-            // ignore
-        }
-        return {};
+    private encodeCursor(payload: CursorPayload) {
+        return Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
     }
 
-    encodeCursor(lastId: string) {
-        return Buffer.from(JSON.stringify({ lastId }), "utf8").toString("base64");
-    }
-
-    private encodeCursorDateId(lastId: string, lastDate: Date) {
-        return Buffer.from(
-            JSON.stringify({
-                lastId,
-                lastDateIso: lastDate.toISOString(),
-            }),
-            "utf8"
-        ).toString("base64");
-    }
-
-    private decodeCursorDateId(
-        cursor?: string
-    ): { lastId?: string; lastDateIso?: string } {
-        if (!cursor) return {};
-
-        // Reject raw ObjectId for this endpoint
-        if (Types.ObjectId.isValid(cursor)) return {};
+    private decodeCursor(cursor?: string): CursorPayload | null {
+        if (!cursor) return null;
 
         try {
             const raw = Buffer.from(cursor, "base64").toString("utf8");
             const parsed = JSON.parse(raw);
 
-            const lastId = parsed?.lastId;
-            const lastDateIso = parsed?.lastDateIso;
+            if (!parsed?.lastId || !Types.ObjectId.isValid(parsed.lastId)) return null;
 
-            if (!lastId || !Types.ObjectId.isValid(lastId)) return {};
-            if (!lastDateIso) return {};
-
-            const d = new Date(lastDateIso);
-            if (!Number.isFinite(d.getTime())) return {};
-
-            return { lastId, lastDateIso };
+            return parsed;
         } catch {
-            return {};
+            return null;
         }
     }
 }
