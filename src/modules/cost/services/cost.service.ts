@@ -18,8 +18,11 @@ const toCents = (n: number) => Math.round(Number(n.toFixed(2)) * 100);
 
 type CursorPayload = {
     lastId: string;
-    lastValue: any;
+    lastValue: string | number; // date stored as ISO string
+    sortBy: "date" | "amount" | "name";
+    sortOrder: 1 | -1;
 };
+
 
 @Injectable()
 export class CostService {
@@ -148,154 +151,182 @@ export class CostService {
         return res;
     }
 
-    async getCostsCursor(
-        limit: number,
-        filter: any,
-        user: IUser,
-        cursor?: string
-    ) {
+    async getCostsCursor(limit: number, filter: any, user: IUser, cursor?: string) {
         limit = Number(limit) || 10;
-
+      
         let {
-            paidBy,
-            isOnlyUserCost,
-            from,
-            to,
-            sortBy = "date",
-            sortOrder = -1,
+          paidBy,
+          isOnlyUserCost,
+          from,
+          to,
+          sortBy = "date",
+          sortOrder = -1,
         } = filter;
-
+      
         sortOrder = Number(sortOrder) === 1 ? 1 : -1;
-
-        const sortFieldMap: any = {
-            date: "date",
-            amount: "amountCents",
-            name: "name",
-        };
-
-        const sortField = sortFieldMap[sortBy] || "date";
-
+      
+        const sortFieldMap = {
+          date: "date",
+          amount: "amountCents",
+          name: "name",
+        } as const;
+      
+        const sortField = sortFieldMap[sortBy as keyof typeof sortFieldMap] ?? "date";
+      
         // Date parsing
         if (from)
-            from = moment
-                .tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE)
-                .startOf("day")
-                .toDate();
-
+          from = moment.tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE).startOf("day").toDate();
+      
         if (to)
-            to = moment
-                .tz(to, "YYYY-MM-DD", DEFAULT_TIMEZONE)
-                .endOf("day")
-                .toDate();
-
+          to = moment.tz(to, "YYYY-MM-DD", DEFAULT_TIMEZONE).endOf("day").toDate();
+      
         const today = moment.tz(DEFAULT_TIMEZONE);
         if (!from && to) from = today.startOf("day").toDate();
         if (from && !to) to = today.endOf("day").toDate();
-
+      
         const searchCond: any[] = [];
-
+      
+        // user related
         searchCond.push({
-            $or: [
-                { paidBy: new Types.ObjectId(user._id) },
-                { sharedBy: new Types.ObjectId(user._id) },
-            ],
+          $or: [
+            { paidBy: new Types.ObjectId(user._id) },
+            { sharedBy: new Types.ObjectId(user._id) },
+          ],
         });
-
+      
         if (from) searchCond.push({ date: { $gte: from } });
         if (to) searchCond.push({ date: { $lte: to } });
-
+      
         if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
-        if (isOnlyUserCost)
-            searchCond.push({ paidBy: new Types.ObjectId(user._id) });
-
+        if (isOnlyUserCost) searchCond.push({ paidBy: new Types.ObjectId(user._id) });
+      
+        // ✅ cursor
         const decoded = this.decodeCursor(cursor);
-
-        if (decoded) {
-            const lastObjId = new Types.ObjectId(decoded.lastId);
-            const lastValue = decoded.lastValue;
-
+      
+        // ✅ If cursor sort doesn't match current sort, ignore it (client should reset cursor anyway)
+        if (
+          decoded &&
+          decoded.sortBy === sortBy &&
+          decoded.sortOrder === sortOrder &&
+          decoded.lastId &&
+          decoded.lastValue !== undefined
+        ) {
+          const lastObjId = new Types.ObjectId(decoded.lastId);
+      
+          // ✅ restore correct type for lastValue
+          let lastValue: any = decoded.lastValue;
+      
+          if (sortField === "date") {
+            const d = new Date(String(decoded.lastValue));
+            if (Number.isFinite(d.getTime())) lastValue = d;
+            else lastValue = null;
+          }
+      
+          if (sortField === "amountCents") {
+            const n = Number(decoded.lastValue);
+            if (Number.isFinite(n)) lastValue = n;
+            else lastValue = null;
+          }
+      
+          if (sortField === "name") {
+            lastValue = String(decoded.lastValue);
+          }
+      
+          if (lastValue !== null) {
             searchCond.push(
-                sortOrder === -1
-                    ? {
-                        $or: [
-                            { [sortField]: { $lt: lastValue } },
-                            { [sortField]: lastValue, _id: { $lt: lastObjId } },
-                        ],
-                    }
-                    : {
-                        $or: [
-                            { [sortField]: { $gt: lastValue } },
-                            { [sortField]: lastValue, _id: { $gt: lastObjId } },
-                        ],
-                    }
+              sortOrder === -1
+                ? {
+                    $or: [
+                      { [sortField]: { $lt: lastValue } },
+                      { [sortField]: lastValue, _id: { $lt: lastObjId } },
+                    ],
+                  }
+                : {
+                    $or: [
+                      { [sortField]: { $gt: lastValue } },
+                      { [sortField]: lastValue, _id: { $gt: lastObjId } },
+                    ],
+                  }
             );
+          }
         }
-
+      
         const pipeline: any[] = [
-            {
-                $match: {
-                    house: new Types.ObjectId(user.house),
-                    ...(searchCond.length ? { $and: searchCond } : {}),
-                },
+          {
+            $match: {
+              house: new Types.ObjectId(user.house),
+              ...(searchCond.length ? { $and: searchCond } : {}),
             },
-            {
-                $addFields: {
-                    userShare: {
-                        $cond: {
-                            if: { $in: [new Types.ObjectId(user._id), "$sharedBy"] },
-                            then: {
-                                $round: [
-                                    {
-                                        $divide: [
-                                            { $divide: ["$amountCents", 100] },
-                                            { $size: "$sharedBy" },
-                                        ],
-                                    },
-                                    2,
-                                ],
-                            },
-                            else: 0,
-                        },
-                    },
+          },
+          {
+            $addFields: {
+              userShare: {
+                $cond: {
+                  if: { $in: [new Types.ObjectId(user._id), "$sharedBy"] },
+                  then: {
+                    $round: [
+                      {
+                        $divide: [
+                          { $divide: ["$amountCents", 100] },
+                          { $size: "$sharedBy" },
+                        ],
+                      },
+                      2,
+                    ],
+                  },
+                  else: 0,
                 },
+              },
             },
-            {
-                $project: {
-                    _id: 1,
-                    name: 1,
-                    date: 1,
-                    amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
-                    amountCents: 1,
-                    userShare: 1,
-                },
+          },
+          {
+            $project: {
+              _id: 1,
+              name: 1,
+              date: 1,
+              amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
+              amountCents: 1,
+              userShare: 1,
             },
-            {
-                $sort: {
-                    [sortField]: sortOrder,
-                    _id: sortOrder,
-                },
-            },
-            { $limit: limit + 1 },
+          },
+          { $sort: { [sortField]: sortOrder, _id: sortOrder } },
+          { $limit: limit + 1 },
         ];
-
-        const data = await this.costModel.aggregate(pipeline);
-
+      
+        // ✅ name sorting should be case-insensitive-ish
+        // If you want true iOS feel, apply collation only for name sort
+        const agg = this.costModel.aggregate(pipeline);
+        if (sortField === "name") {
+          agg.collation({ locale: "en", strength: 2 });
+        }
+      
+        const data = await agg;
+      
         const hasMore = data.length > limit;
         const sliced = hasMore ? data.slice(0, limit) : data;
-
         const lastRow = sliced.length ? sliced[sliced.length - 1] : null;
-
+      
+        // ✅ store date as ISO in cursor to restore later
+        const cursorLastValue =
+          lastRow && sortField === "date"
+            ? new Date(lastRow.date).toISOString()
+            : lastRow
+            ? lastRow[sortField]
+            : null;
+      
         return {
-            data: sliced,
-            nextCursor: lastRow
-                ? this.encodeCursor({
-                    lastId: String(lastRow._id),
-                    lastValue: lastRow[sortField],
-                })
-                : null,
-            hasMore,
+          data: sliced,
+          nextCursor: lastRow
+            ? this.encodeCursor({
+                lastId: String(lastRow._id),
+                lastValue: cursorLastValue,
+                sortBy,
+                sortOrder,
+              })
+            : null,
+          hasMore,
         };
-    }
+      }
 
     async getSingleCost(costId: string, user: IUser) {
 
@@ -584,20 +615,37 @@ export class CostService {
         return Array.from(uniqueUserIds);
     };
 
-    private encodeCursor(payload: CursorPayload) {
+    encodeCursor(payload: CursorPayload) {
         return Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
     }
 
-    private decodeCursor(cursor?: string): CursorPayload | null {
+    decodeCursor(cursor?: string): CursorPayload | null {
         if (!cursor) return null;
+
+        // reject raw objectId, this endpoint uses composite cursor
+        if (Types.ObjectId.isValid(cursor)) return null;
 
         try {
             const raw = Buffer.from(cursor, "base64").toString("utf8");
             const parsed = JSON.parse(raw);
 
-            if (!parsed?.lastId || !Types.ObjectId.isValid(parsed.lastId)) return null;
+            const lastId = parsed?.lastId;
+            const lastValue = parsed?.lastValue;
+            const sortBy = parsed?.sortBy;
+            const sortOrder = parsed?.sortOrder;
 
-            return parsed;
+            if (!lastId || !Types.ObjectId.isValid(lastId)) return null;
+            if (lastValue === undefined || lastValue === null) return null;
+
+            if (!["date", "amount", "name"].includes(sortBy)) return null;
+            if (![1, -1].includes(Number(sortOrder))) return null;
+
+            return {
+                lastId,
+                lastValue,
+                sortBy,
+                sortOrder: Number(sortOrder) as 1 | -1,
+            };
         } catch {
             return null;
         }
