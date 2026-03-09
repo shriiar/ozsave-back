@@ -231,7 +231,7 @@ export class BillingService {
 
         if (frequency) searchCond.push({ frequency });
         if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
-        if (isActive !== undefined) searchCond.push({ isActive });
+        // if (isActive !== undefined) searchCond.push({ isActive });
 
         if (from) searchCond.push({ startDate: { $gte: from } });
         if (to) searchCond.push({ startDate: { $lte: to } });
