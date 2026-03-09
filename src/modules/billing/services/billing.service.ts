@@ -12,6 +12,13 @@ import { House } from 'src/modules/house/house.model';
 import { toCents } from 'src/utils';
 import { CommonService } from 'src/common/services/common.service';
 
+type BillingCursorPayload = {
+    lastId: string
+    lastValue: string | number
+    sortBy: "nextRunAt" | "startDate" | "amount" | "name"
+    sortOrder: 1 | -1
+}
+
 @Injectable()
 export class BillingService {
 
@@ -179,6 +186,162 @@ export class BillingService {
         ]);
 
         return res;
+    }
+
+    async getBillingsCursor(limit: number, filter: any, user: IUser, cursor?: string) {
+        limit = Number(limit) || 10;
+
+        let {
+            frequency,
+            paidBy,
+            isActive,
+            from,
+            to,
+            sortBy = "nextRunAt",
+            sortOrder = -1,
+        } = filter;
+
+        sortOrder = Number(sortOrder) === 1 ? 1 : -1;
+
+        const sortFieldMap = {
+            nextRunAt: "nextRunAt",
+            startDate: "startDate",
+            amount: "amountCents",
+            name: "name",
+        } as const;
+
+        const sortField = sortFieldMap[sortBy as keyof typeof sortFieldMap] ?? "nextRunAt";
+
+        // Date parsing
+        if (from)
+            from = moment.tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE).startOf("day").toDate();
+
+        if (to)
+            to = moment.tz(to, "YYYY-MM-DD", DEFAULT_TIMEZONE).endOf("day").toDate();
+
+        const today = moment.tz(DEFAULT_TIMEZONE);
+        if (!from && to) from = today.startOf("day").toDate();
+        if (from && !to) to = today.endOf("day").toDate();
+
+        const searchCond: any[] = [];
+
+        searchCond.push({
+            house: new Types.ObjectId(user.house),
+        });
+
+        if (frequency) searchCond.push({ frequency });
+        if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
+        if (isActive !== undefined) searchCond.push({ isActive });
+
+        if (from) searchCond.push({ startDate: { $gte: from } });
+        if (to) searchCond.push({ startDate: { $lte: to } });
+
+        // cursor
+        const decoded = this.decodeBillingCursor(cursor);
+
+        if (
+            decoded &&
+            decoded.sortBy === sortBy &&
+            decoded.sortOrder === sortOrder &&
+            decoded.lastId &&
+            decoded.lastValue !== undefined
+        ) {
+            const lastObjId = new Types.ObjectId(decoded.lastId);
+
+            let lastValue: any = decoded.lastValue;
+
+            if (sortField === "nextRunAt" || sortField === "startDate") {
+                const d = new Date(String(decoded.lastValue));
+                if (Number.isFinite(d.getTime())) lastValue = d;
+                else lastValue = null;
+            }
+
+            if (sortField === "amountCents") {
+                const n = Number(decoded.lastValue);
+                if (Number.isFinite(n)) lastValue = n;
+                else lastValue = null;
+            }
+
+            if (sortField === "name") {
+                lastValue = String(decoded.lastValue);
+            }
+
+            if (lastValue !== null) {
+                searchCond.push(
+                    sortOrder === -1
+                        ? {
+                            $or: [
+                                { [sortField]: { $lt: lastValue } },
+                                { [sortField]: lastValue, _id: { $lt: lastObjId } },
+                            ],
+                        }
+                        : {
+                            $or: [
+                                { [sortField]: { $gt: lastValue } },
+                                { [sortField]: lastValue, _id: { $gt: lastObjId } },
+                            ],
+                        }
+                );
+            }
+        }
+
+        const pipeline: any[] = [
+            {
+                $match: {
+                    ...(searchCond.length ? { $and: searchCond } : {}),
+                },
+            },
+            {
+                $project: {
+                    _id: 1,
+                    name: 1,
+                    amountCents: 1,
+                    amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
+                    frequency: 1,
+                    startDate: 1,
+                    nextRunAt: 1,
+                    lastRunAt: 1,
+                    endDate: 1,
+                    isActive: 1,
+                    createdAt: 1,
+                    updatedAt: 1,
+                },
+            },
+            { $sort: { [sortField]: sortOrder, _id: sortOrder } },
+            { $limit: limit + 1 },
+        ];
+
+        const agg = this.billingModel.aggregate(pipeline);
+
+        if (sortField === "name") {
+            agg.collation({ locale: "en", strength: 2 });
+        }
+
+        const data = await agg;
+
+        const hasMore = data.length > limit;
+        const sliced = hasMore ? data.slice(0, limit) : data;
+        const lastRow = sliced.length ? sliced[sliced.length - 1] : null;
+
+        const cursorLastValue =
+            lastRow && (sortField === "nextRunAt" || sortField === "startDate")
+                ? new Date(lastRow[sortField]).toISOString()
+                : lastRow
+                    ? lastRow[sortField]
+                    : null;
+
+        return {
+            data: sliced,
+            nextCursor: lastRow
+                ? this.encodeBillingCursor({
+                    lastId: String(lastRow._id),
+                    lastValue: cursorLastValue,
+                    sortBy,
+                    sortOrder,
+                })
+                : null,
+            hasMore,
+        };
     }
 
     async getSingleBilling(billingId: string, user: IUser) {
@@ -692,5 +855,43 @@ export class BillingService {
         }
 
         return;
+    }
+
+
+    encodeBillingCursor(payload: BillingCursorPayload) {
+        return Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
+    }
+
+    decodeBillingCursor(cursor?: string): BillingCursorPayload | null {
+        if (!cursor) return null;
+
+        if (Types.ObjectId.isValid(cursor)) return null;
+
+        try {
+            const raw = Buffer.from(cursor, "base64").toString("utf8");
+            const parsed = JSON.parse(raw);
+
+            const lastId = parsed?.lastId;
+            const lastValue = parsed?.lastValue;
+            const sortBy = parsed?.sortBy;
+            const sortOrder = parsed?.sortOrder;
+
+            if (!lastId || !Types.ObjectId.isValid(lastId)) return null;
+            if (lastValue === undefined || lastValue === null) return null;
+
+            if (!["nextRunAt", "startDate", "amount", "name"].includes(sortBy))
+                return null;
+
+            if (![1, -1].includes(Number(sortOrder))) return null;
+
+            return {
+                lastId,
+                lastValue,
+                sortBy,
+                sortOrder: Number(sortOrder) as 1 | -1,
+            };
+        } catch {
+            return null;
+        }
     }
 }

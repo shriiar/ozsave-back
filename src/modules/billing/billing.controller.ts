@@ -31,34 +31,41 @@ import {
   export class BillingController {
     constructor(private readonly billingService: BillingService) {}
   
-    /**
-     * GET /billing/billings
-     * Paginated list of recurring billings for the current user's house.
-     *
-     * Mirrors CostController.getCosts but for Billing.
-     */
-    @Get('billings')
+    @Get("billings")
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
-    @ApiQuery({ name: 'frequency', required: false, enum: BillingFrequency })
-    @ApiQuery({ name: 'paidBy', required: false })
-    @ApiQuery({ name: 'isActive', required: false })
-    @ApiQuery({ name: 'from', required: false, description: 'Start date (YYYY-MM-DD)' })
-    @ApiQuery({ name: 'to', required: false, description: 'End date (YYYY-MM-DD)' })
-    @ApiQuery({ name: 'sortBy', required: false })
-    @ApiQuery({ name: 'sortOrder', required: false })
+    @ApiQuery({ name: "page", required: false })
+    @ApiQuery({ name: "limit", required: false })
+    @ApiQuery({ name: "cursor", required: false, description: "Base64 cursor token for infinite scroll" })
+    @ApiQuery({ name: "frequency", required: false, enum: BillingFrequency })
+    @ApiQuery({ name: "paidBy", required: false })
+    @ApiQuery({ name: "isActive", required: false })
+    @ApiQuery({ name: "from", required: false })
+    @ApiQuery({ name: "to", required: false })
+    @ApiQuery({ name: "sortBy", required: false })
+    @ApiQuery({ name: "sortOrder", required: false })
     async getBillings(
-      @Query('page') pageNumber: number,
-      @Query('limit') rowsPerPage: number,
-      @Query('frequency') frequency: BillingFrequency,
-      @Query('paidBy') paidBy: string | Types.ObjectId,
-      @Query('isActive') isActive: boolean,
-      @Query('from') from: Date,
-      @Query('to') to: Date,
-      @Query('sortBy') sortBy: string,
-      @Query('sortOrder') sortOrder: number,
-      @CurrentUser() user: IUser,
+      @Query("page") pageRaw: string,
+      @Query("limit") limitRaw: string,
+      @Query("cursor") cursor: string,
+    
+      @Query("frequency") frequency: BillingFrequency,
+      @Query("paidBy") paidBy: string | Types.ObjectId,
+      @Query("isActive") isActiveRaw: string,
+      @Query("from") from: string,
+      @Query("to") to: string,
+    
+      @Query("sortBy") sortBy: string,
+      @Query("sortOrder") sortOrderRaw: string,
+    
+      @CurrentUser() user: IUser
     ) {
+      const page = pageRaw ? Number(pageRaw) : 1;
+      const limit = limitRaw ? Number(limitRaw) : 10;
+    
+      const isActive = isActiveRaw === "true" || isActiveRaw === "1";
+      const sortOrder = sortOrderRaw ? Number(sortOrderRaw) : -1;
+    
       const filter = {
         frequency,
         paidBy,
@@ -68,8 +75,21 @@ import {
         sortBy,
         sortOrder,
       };
-  
-      return this.billingService.getBillings(pageNumber, rowsPerPage, filter, user);
+    
+      const cursorClean = typeof cursor === "string" ? cursor.trim() : "";
+    
+      const isCursorMode = !!cursorClean || !pageRaw;
+    
+      if (isCursorMode) {
+        return await this.billingService.getBillingsCursor(
+          limit,
+          filter,
+          user,
+          cursorClean || undefined
+        );
+      }
+    
+      return await this.billingService.getBillings(page, limit, filter, user);
     }
   
     /**
