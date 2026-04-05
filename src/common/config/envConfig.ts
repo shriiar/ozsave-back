@@ -27,4 +27,7 @@ export default <() => Record<EnvVariables, string | number>>(() => ({
 	BASIQ_BASE_URL: process.env.BASIQ_BASE_URL,
 	BASIQ_TOKEN_URL: process.env.BASIQ_TOKEN_URL,
 	BASIQ_VERSION: process.env.BASIQ_VERSION,
+
+	GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+	GEMINI_MODEL: process.env.GEMINI_MODEL,
 }));

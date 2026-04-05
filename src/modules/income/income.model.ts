@@ -40,14 +40,6 @@ export class Income {
   @Prop({ type: Number, required: true, min: 0 })
   amountCents: number;
 
-  // @Prop({
-  //   type: String,
-  //   enum: Object.values(IncomeStatus),
-  //   default: IncomeStatus.confirmed,
-  //   index: true,
-  // })
-  // status: IncomeStatus;
-
   @Prop({
     type: String,
     enum: Object.values(IncomeSource),
@@ -55,15 +47,6 @@ export class Income {
     index: true,
   })
   source: IncomeSource;
-
-  // @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
-  // receivedBy: Types.ObjectId;
-
-  // @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'Job', required: false, default: null })
-  // job?: Types.ObjectId | null;
-
-  // @Prop({ type: String, required: false, default: null, index: true })
-  // externalRef?: string | null;
 
   // Optional: quick filtering (“salary”, “cash”, “refund”)
   @Prop({ type: [String], default: [], index: true })
