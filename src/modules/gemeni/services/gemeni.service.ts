@@ -118,6 +118,7 @@ type AggregatedPeriodData = {
 export class GemeniService {
     private readonly ai: GoogleGenAI;
     private readonly model: string;
+    private readonly minimumResponseMs: number;
 
     constructor(
         private readonly configService: ConfigService,
@@ -137,11 +138,13 @@ export class GemeniService {
 
         this.ai = new GoogleGenAI({ apiKey });
         this.model = model;
+        this.minimumResponseMs = Number(this.configService.get<string>("GEMINI_SUMMARY_MIN_RESPONSE_MS") || 5000);
     }
 
     async generateSummaryFromData(
         input: GenerateSummaryFromDataInput,
     ): Promise<FinancialInsightsResponse> {
+        const startedAt = Date.now();
         const now = input.asOfDate ?? new Date();
         const userObjectId = this.toObjectId(input.userId, "userId");
         const houseObjectId = this.toObjectId(input.houseId, "houseId");
@@ -158,7 +161,7 @@ export class GemeniService {
             : null;
 
         if (this.canUseCachedSummary(now, summaryNextRunAt, cachedSummary)) {
-            console.log("Using cached financial insight summary");
+            await this.ensureMinimumResponseTime(startedAt);
             return cachedSummary as FinancialInsightsResponse;
         }
 
@@ -177,8 +180,7 @@ export class GemeniService {
             },
         });
 
-        console.log("Generated new financial insight summary and updated cache");
-
+        await this.ensureMinimumResponseTime(startedAt);
         return generatedSummary;
     }
 
@@ -222,6 +224,15 @@ export class GemeniService {
 
     private getNextSummaryRunAt(from: Date): Date {
         return new Date(from.getTime() + 24 * 60 * 60 * 1000);
+    }
+
+    private async ensureMinimumResponseTime(startedAt: number): Promise<void> {
+        const elapsed = Date.now() - startedAt;
+        const remaining = this.minimumResponseMs - elapsed;
+
+        if (remaining > 0) {
+            await new Promise((resolve) => setTimeout(resolve, remaining));
+        }
     }
 
     private async buildFinancialInsightsInput(params: {
