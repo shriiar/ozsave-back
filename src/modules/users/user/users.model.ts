@@ -54,19 +54,43 @@ export class User {
 	@Prop({ required: true, default: false })
 	isVerified: boolean;
 
-	// // ---- Banking (Basiq) link ----
-	// @Prop({ required: false, default: null })
-	// basiqUserId?: string | null;
-
-	// @Prop({ required: false, default: null })
-	// basiqLinkedAt?: Date | null;
-
-	// @Prop({
-	// 	required: false,
-	// 	default: 'not_linked',
-	// 	enum: ['not_linked', 'pending', 'linked', 'error'],
-	// })
-	// basiqStatus?: 'not_linked' | 'pending' | 'linked' | 'error';
+	@Prop({
+		required: false,
+		type: {
+			ai: {
+				type: {
+					summaryNextRunAt: { type: Date, default: null },
+					summary: { type: mongoose.Schema.Types.Mixed, default: null },
+				},
+				default: {},
+			},
+		},
+		default: {},
+	})
+	settings?: {
+		ai?: {
+			summaryNextRunAt?: Date | null;
+			summary?: {
+				weekly?: {
+					summary: string;
+					suggestions: string[];
+					warning: string;
+				};
+				fortnightly?: {
+					summary: string;
+					suggestions: string[];
+					warning: string;
+				};
+				monthly?: {
+					summary: string;
+					suggestions: string[];
+					warning: string;
+				};
+				historicalComparison?: Record<string, string>;
+				overallObservation?: string;
+			} | null;
+		};
+	};
 
 	createdAt: Date;
 	updatedAt: Date;

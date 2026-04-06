@@ -5,6 +5,7 @@ import { GoogleGenAI } from "@google/genai";
 import { Model, Types } from "mongoose";
 import { Billing } from "src/modules/billing/billing.model";
 import { UserAnalytics } from "src/modules/user-analytics/user-analytics.model";
+import { User } from "src/modules/users/user/users.model";
 
 export type PeriodInsight = {
     summary: string;
@@ -124,6 +125,8 @@ export class GemeniService {
         private readonly analyticsModel: Model<UserAnalytics>,
         @InjectModel(Billing.name)
         private readonly billingModel: Model<Billing>,
+        @InjectModel(User.name)
+        private readonly userModel: Model<User>,
     ) {
         const apiKey = this.configService.get<string>("GEMINI_API_KEY");
         const model = this.configService.get<string>("GEMINI_MODEL") || "gemini-2.5-flash";
@@ -139,17 +142,44 @@ export class GemeniService {
     async generateSummaryFromData(
         input: GenerateSummaryFromDataInput,
     ): Promise<FinancialInsightsResponse> {
-        const asOfDate = input.asOfDate ?? new Date();
+        const now = input.asOfDate ?? new Date();
         const userObjectId = this.toObjectId(input.userId, "userId");
         const houseObjectId = this.toObjectId(input.houseId, "houseId");
+
+        const user = await this.userModel.findById(userObjectId).lean();
+
+        if (!user) {
+            throw new InternalServerErrorException("User not found");
+        }
+
+        const cachedSummary = user?.settings?.ai?.summary ?? null;
+        const summaryNextRunAt = user?.settings?.ai?.summaryNextRunAt
+            ? new Date(user.settings.ai.summaryNextRunAt)
+            : null;
+
+        if (this.canUseCachedSummary(now, summaryNextRunAt, cachedSummary)) {
+            console.log("Using cached financial insight summary");
+            return cachedSummary as FinancialInsightsResponse;
+        }
 
         const payload = await this.buildFinancialInsightsInput({
             userId: userObjectId,
             houseId: houseObjectId,
-            asOfDate,
+            asOfDate: now,
         });
 
-        return this.generateSummary(payload);
+        const generatedSummary = await this.generateSummary(payload);
+
+        await this.userModel.findByIdAndUpdate(userObjectId, {
+            $set: {
+                "settings.ai.summary": generatedSummary,
+                "settings.ai.summaryNextRunAt": this.getNextSummaryRunAt(now),
+            },
+        });
+
+        console.log("Generated new financial insight summary and updated cache");
+
+        return generatedSummary;
     }
 
     async generateSummary(input: FinancialInsightsInput): Promise<FinancialInsightsResponse> {
@@ -172,6 +202,26 @@ export class GemeniService {
             console.error("Gemini API error:", error);
             throw new InternalServerErrorException("Failed to generate financial insight");
         }
+    }
+
+    private canUseCachedSummary(
+        now: Date,
+        summaryNextRunAt: Date | null,
+        cachedSummary: unknown,
+    ): cachedSummary is FinancialInsightsResponse {
+        if (!summaryNextRunAt) {
+            return false;
+        }
+
+        if (now >= summaryNextRunAt) {
+            return false;
+        }
+
+        return this.isFinancialInsightsResponse(cachedSummary);
+    }
+
+    private getNextSummaryRunAt(from: Date): Date {
+        return new Date(from.getTime() + 24 * 60 * 60 * 1000);
     }
 
     private async buildFinancialInsightsInput(params: {
