@@ -7,6 +7,8 @@ import { UserAnalytics } from '../user-analytics.model';
 import { Balance } from 'src/modules/balance/balance.model';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { User } from 'src/modules/users/user/users.model';
+import { Billing } from 'src/modules/billing/billing.model';
+import { BillingFrequency } from 'src/modules/billing/billing.interface';
 
 type RangeKey = '7d' | '14d' | '30d';
 
@@ -24,8 +26,9 @@ export class UserAnalyticsService {
     @InjectModel(UserAnalytics.name) private readonly analyticsModel: Model<UserAnalytics>,
     @InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
     @InjectModel(User.name) private readonly userModel: Model<User>,
+    @InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
     @InjectConnection() private readonly connection: mongoose.Connection,
-  ) {}
+  ) { }
 
   async getPeriodDashboard(user: IUser, range: RangeKey = '7d', anchor?: string) {
     const tz = 'Australia/Melbourne';
@@ -75,7 +78,7 @@ export class UserAnalyticsService {
 
         return { dayKey, costCents, manualCents, estimateCents, netCents };
       });
-      
+
       return {
         rows,
         totals: {
@@ -175,11 +178,10 @@ export class UserAnalyticsService {
       incomeMetrics,
     });
 
-    const smartAlerts = await this.buildSmartAlerts(user, {
-      range,
-      categoryInsights,
-      incomeMetrics,
-    });
+    const [smartAlerts, billingSavingsPlanner] = await Promise.all([
+      this.buildSmartAlerts(user, { range, categoryInsights, incomeMetrics }),
+      this.buildBillingSavingsPlanner(user, endDayKey),
+    ]);
 
     return {
       range,
@@ -214,6 +216,8 @@ export class UserAnalyticsService {
       incomeMetrics,
       incomeTrends30d,
       incomeAlerts,
+
+      billingSavingsPlanner,
     };
   }
 
@@ -850,6 +854,167 @@ export class UserAnalyticsService {
     return insights;
   }
 
+  // -------------------- Billing savings planner --------------------
+  private getBillingOccurrencesThisMonth(
+    billing: any,
+    monthStart: DateTime,
+    monthEnd: DateTime,
+    today: DateTime,
+    tz: string,
+  ): Array<{ name: string; category: string; frequency: string; date: string; amount: number; amountCents: number; status: 'ran' | 'upcoming' }> {
+    const startDate = DateTime.fromJSDate(new Date(billing.startDate), { zone: tz }).startOf('day');
+    const endDate = billing.endDate
+      ? DateTime.fromJSDate(new Date(billing.endDate), { zone: tz }).startOf('day')
+      : null;
+
+    if (startDate > monthEnd) return [];
+    if (endDate && endDate < monthStart) return [];
+
+    const results: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
+
+    const addOcc = (dt: DateTime) => {
+      if (dt < startDate) return;
+      if (endDate && dt > endDate) return;
+      if (dt < monthStart || dt > monthEnd) return;
+      results.push({
+        name: billing.name,
+        category: billing.category,
+        frequency: billing.frequency,
+        date: this.toDayKey(dt),
+        amount: this.toDollars(billing.amountCents),
+        amountCents: billing.amountCents,
+        status: dt <= today ? 'ran' : 'upcoming',
+      });
+    };
+
+    if (billing.frequency === BillingFrequency.weekly) {
+      let cur = startDate;
+      if (cur < monthStart) {
+        const daysToSkip = Math.floor(monthStart.diff(cur, 'days').days / 7) * 7;
+        cur = cur.plus({ days: daysToSkip });
+      }
+      while (cur < monthStart) cur = cur.plus({ weeks: 1 });
+      while (cur <= monthEnd) {
+        addOcc(cur);
+        cur = cur.plus({ weeks: 1 });
+      }
+    } else if (billing.frequency === BillingFrequency.monthly) {
+      const day = Math.min(billing.anchorDayOfMonth, monthStart.daysInMonth);
+      addOcc(monthStart.set({ day }));
+    } else if (billing.frequency === BillingFrequency.yearly) {
+      const anchorMonth = billing.anchorMonth
+        ?? DateTime.fromJSDate(new Date(billing.startDate), { zone: tz }).month;
+      if (anchorMonth === monthStart.month) {
+        const day = Math.min(billing.anchorDayOfMonth, monthStart.daysInMonth);
+        addOcc(monthStart.set({ day }));
+      }
+    }
+
+    return results;
+  }
+
+  private async buildBillingSavingsPlanner(user: IUser, anchorDayKey: string) {
+    const tz = 'Australia/Melbourne';
+    const today = DateTime.now().setZone(tz).startOf('day');
+    const anchor = this.parseDayKey(anchorDayKey, tz);
+    const monthStart = anchor.startOf('month');
+    const monthEnd = anchor.endOf('month').startOf('day');
+
+    const [billings, analyticsDocs] = await Promise.all([
+      this.billingModel
+        .find({
+          house: user.house,
+          isActive: true,
+          $or: [{ endDate: null }, { endDate: { $gte: monthStart.toJSDate() } }],
+        })
+        .lean(),
+      this.analyticsModel
+        .find({
+          user: user._id,
+          house: user.house,
+          dayKey: { $in: this.listDayKeys(monthStart, today < monthEnd ? today : monthEnd) },
+        })
+        .lean(),
+    ]);
+
+    let mtdCostCents = 0;
+    let mtdManualCents = 0;
+    for (const d of analyticsDocs as any[]) {
+      mtdCostCents += Number(d?.totals?.cost?.amountCents) || 0;
+      mtdManualCents += Number(d?.incomeBySource?.manual) || 0;
+    }
+
+    const ran: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
+    const upcoming: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
+
+    for (const b of billings as any[]) {
+      const occs = this.getBillingOccurrencesThisMonth(b, monthStart, monthEnd, today, tz);
+      for (const occ of occs) {
+        if (occ.status === 'ran') ran.push(occ);
+        else upcoming.push(occ);
+      }
+    }
+
+    const ranCents = ran.reduce((s, x) => s + x.amountCents, 0);
+    const upcomingCents = upcoming.reduce((s, x) => s + x.amountCents, 0);
+    const totalBillingCents = ranCents + upcomingCents;
+
+    // Only manual (actual bank) income counts — estimate is pre-tax projected, not additive
+    const availableAfterCostsCents = mtdManualCents - mtdCostCents;
+    const netAfterAllCents = availableAfterCostsCents - upcomingCents;
+
+    const suggestions: Array<{ message: string; severity: 'good' | 'warn' | 'bad' }> = [];
+
+    if (upcomingCents === 0 && totalBillingCents > 0) {
+      suggestions.push({ message: 'All bills for this month have already run.', severity: 'good' });
+    } else if (upcomingCents > 0) {
+      if (mtdManualCents === 0) {
+        suggestions.push({
+          message: `No pay received yet this month — you have ${this.money(this.toDollars(upcomingCents))} in upcoming bills.`,
+          severity: 'warn',
+        });
+      } else if (netAfterAllCents >= 0) {
+        suggestions.push({
+          message: `You have a ${this.money(this.toDollars(netAfterAllCents))} buffer after covering all upcoming bills.`,
+          severity: 'good',
+        });
+      } else {
+        const shortfall = this.toDollars(Math.abs(netAfterAllCents));
+        suggestions.push({
+          message: `You're ${this.money(shortfall)} short to cover upcoming bills this month.`,
+          severity: 'bad',
+        });
+        suggestions.push({
+          message: 'Consider reducing discretionary spending or ensure your next pay covers the gap.',
+          severity: 'warn',
+        });
+      }
+    }
+
+    if (mtdManualCents > 0 && mtdCostCents / mtdManualCents > 0.8 && upcomingCents > 0) {
+      suggestions.push({
+        message: 'Spending is already above 80% of received income — upcoming bills may strain your budget.',
+        severity: 'warn',
+      });
+    }
+
+    return {
+      month: monthStart.toFormat('yyyy-LL'),
+      bills: { ran, upcoming },
+      totals: {
+        ran: this.toDollars(ranCents),
+        upcoming: this.toDollars(upcomingCents),
+        total: this.toDollars(totalBillingCents),
+      },
+      budget: {
+        mtdIncome: this.toDollars(mtdManualCents),
+        mtdCosts: this.toDollars(mtdCostCents),
+        bufferAfterUpcoming: this.toDollars(netAfterAllCents),
+      },
+      suggestions,
+    };
+  }
+
   // -------------------- Utilities --------------------
   private buildCostCategoryPie(
     categoryCents: Record<string, number>,
@@ -862,7 +1027,7 @@ export class UserAnalyticsService {
       }))
       .filter((x) => x.cents > 0)
       .sort((a, b) => b.cents - a.cents);
-  
+
     return rows.map((r) => ({
       category: r.category,
       amount: this.toDollars(r.cents),
