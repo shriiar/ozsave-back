@@ -207,6 +207,15 @@ export class EditBillingDto {
     sharedBy?: (string | Types.ObjectId)[];
 
     @ApiProperty({
+        example: '2026-08-15T00:00:00.000Z',
+        required: false,
+        description: 'Override the next billing run date. Must be tomorrow or a future date.',
+    })
+    @IsOptional()
+    @IsString({ message: 'nextRunAt must be a valid date string' })
+    nextRunAt?: string;
+
+    @ApiProperty({
         example: 'Shared internet for flat',
         required: false,
     })

@@ -862,20 +862,9 @@ export class UserAnalyticsService {
     today: DateTime,
     tz: string,
   ): Array<{ name: string; category: string; frequency: string; date: string; amount: number; amountCents: number; status: 'ran' | 'upcoming' }> {
-    const startDate = DateTime.fromJSDate(new Date(billing.startDate), { zone: tz }).startOf('day');
-    const endDate = billing.endDate
-      ? DateTime.fromJSDate(new Date(billing.endDate), { zone: tz }).startOf('day')
-      : null;
-
-    if (startDate > monthEnd) return [];
-    if (endDate && endDate < monthStart) return [];
-
     const results: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
 
-    const addOcc = (dt: DateTime) => {
-      if (dt < startDate) return;
-      if (endDate && dt > endDate) return;
-      if (dt < monthStart || dt > monthEnd) return;
+    const addOcc = (dt: DateTime, status: 'ran' | 'upcoming') => {
       results.push({
         name: billing.name,
         category: billing.category,
@@ -883,30 +872,43 @@ export class UserAnalyticsService {
         date: this.toDayKey(dt),
         amount: this.toDollars(billing.amountCents),
         amountCents: billing.amountCents,
-        status: dt <= today ? 'ran' : 'upcoming',
+        status,
       });
     };
 
+    const nextRun = DateTime.fromJSDate(new Date(billing.nextRunAt), { zone: tz }).startOf('day');
+    const lastRun = billing.lastRunAt
+      ? DateTime.fromJSDate(new Date(billing.lastRunAt), { zone: tz }).startOf('day')
+      : null;
+
     if (billing.frequency === BillingFrequency.weekly) {
-      let cur = startDate;
-      if (cur < monthStart) {
-        const daysToSkip = Math.floor(monthStart.diff(cur, 'days').days / 7) * 7;
-        cur = cur.plus({ days: daysToSkip });
+      // "Ran": walk backwards from lastRunAt to collect all weekly runs within this month
+      if (lastRun) {
+        let cur = lastRun;
+        while (cur >= monthStart) {
+          if (cur <= monthEnd) addOcc(cur, 'ran');
+          cur = cur.minus({ weeks: 1 });
+        }
       }
+
+      // "Upcoming": walk forwards from nextRunAt to collect all scheduled runs within this month
+      let cur = nextRun;
       while (cur < monthStart) cur = cur.plus({ weeks: 1 });
       while (cur <= monthEnd) {
-        addOcc(cur);
+        addOcc(cur, 'upcoming');
         cur = cur.plus({ weeks: 1 });
       }
-    } else if (billing.frequency === BillingFrequency.monthly) {
-      const day = Math.min(billing.anchorDayOfMonth, monthStart.daysInMonth);
-      addOcc(monthStart.set({ day }));
-    } else if (billing.frequency === BillingFrequency.yearly) {
-      const anchorMonth = billing.anchorMonth
-        ?? DateTime.fromJSDate(new Date(billing.startDate), { zone: tz }).month;
-      if (anchorMonth === monthStart.month) {
-        const day = Math.min(billing.anchorDayOfMonth, monthStart.daysInMonth);
-        addOcc(monthStart.set({ day }));
+    } else {
+      // Monthly or yearly: at most one occurrence per month
+
+      // "Ran": lastRunAt fell within this month
+      if (lastRun && lastRun >= monthStart && lastRun <= monthEnd) {
+        addOcc(lastRun, 'ran');
+      }
+
+      // "Upcoming": nextRunAt falls within this month
+      if (nextRun >= monthStart && nextRun <= monthEnd) {
+        addOcc(nextRun, 'upcoming');
       }
     }
 

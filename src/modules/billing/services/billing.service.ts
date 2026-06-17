@@ -824,7 +824,31 @@ export class BillingService {
                 updateDto.endDate = end.toDate();
             }
 
-            // 7) apply updates
+            // 7) normalize and validate nextRunAt (if provided)
+            if (updateDto.nextRunAt) {
+                const tz = DEFAULT_TIMEZONE;
+                const tomorrow = moment.tz(tz).startOf('day').add(1, 'day');
+
+                const nextRun = moment.tz(updateDto.nextRunAt, tz).startOf('day');
+                if (!nextRun.isValid()) {
+                    throw new Error('Invalid nextRunAt');
+                }
+
+                if (nextRun.isBefore(tomorrow, 'day')) {
+                    throw new Error('nextRunAt must be tomorrow or a future date');
+                }
+
+                if (billing.endDate) {
+                    const end = moment.tz(billing.endDate, tz).startOf('day');
+                    if (nextRun.isAfter(end, 'day')) {
+                        throw new Error('nextRunAt cannot be after endDate');
+                    }
+                }
+
+                updateDto.nextRunAt = nextRun.toDate();
+            }
+
+            // 8) apply updates
             Object.assign(billing, updateDto, {
                 updatedBy: currentUserId,
                 updatedAt: new Date(),
