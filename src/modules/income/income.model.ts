@@ -24,6 +24,12 @@ export enum IncomeSource {
   estimate = 'estimate',   // generated from shifts (future)
 }
 
+export enum IncomeType {
+  tfn = 'tfn',     // employed, tax withheld (default)
+  abn = 'abn',     // ABN / contractor income
+  cash = 'cash',   // cash-in-hand income
+}
+
 @Schema({ timestamps: true, autoIndex: true })
 export class Income {
   @Prop({
@@ -47,6 +53,14 @@ export class Income {
     index: true,
   })
   source: IncomeSource;
+
+  @Prop({
+    type: String,
+    enum: Object.values(IncomeType),
+    default: IncomeType.tfn,
+    index: true,
+  })
+  incomeType: IncomeType;
 
   // Optional: quick filtering (“salary”, “cash”, “refund”)
   @Prop({ type: [String], default: [], index: true })

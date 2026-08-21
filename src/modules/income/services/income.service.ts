@@ -5,7 +5,7 @@ import { CommonService } from 'src/common/services/common.service';
 import { House } from 'src/modules/house/house.model';
 import { AddIncomeDto, EditIncomeDto } from '../income.validation';
 import { IUser } from 'src/modules/users/user/users.interface';
-import { Income } from '../income.model';
+import { Income, IncomeType } from '../income.model';
 import * as moment from 'moment-timezone';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { toCents } from 'src/utils';
@@ -35,7 +35,7 @@ export class IncomeService {
     limit = limit || 10;
     const skip = (page - 1) * limit;
 
-    let { name, source, from, to, sortBy, sortOrder } = filter;
+    let { name, source, incomeType, from, to, sortBy, sortOrder } = filter;
 
     // Parse dates in user timezone (same as costs)
     if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
@@ -51,6 +51,7 @@ export class IncomeService {
     if (to) searchCond.push({ date: { $lte: to } });
 
     if (source) searchCond.push({ source });
+    if (incomeType) searchCond.push({ incomeType });
 
     if (name) {
       searchCond.push({
@@ -79,6 +80,7 @@ export class IncomeService {
           date: 1,
           status: 1,
           source: 1,
+          incomeType: 1,
           amountCents: 1,
           amount: { $round: [{ $divide: ['$amountCents', 100] }, 2] },
         },
@@ -133,7 +135,7 @@ export class IncomeService {
   ) {
     limit = Number(limit) || 10;
   
-    let { name, source, from, to, sortBy = "date", sortOrder = -1 } = filter;
+    let { name, source, incomeType, from, to, sortBy = "date", sortOrder = -1 } = filter;
   
     sortOrder = Number(sortOrder) === 1 ? 1 : -1;
   
@@ -163,6 +165,7 @@ export class IncomeService {
     if (to) searchCond.push({ date: { $lte: to } });
   
     if (source && source !== "all") searchCond.push({ source });
+    if (incomeType && incomeType !== "all") searchCond.push({ incomeType });
   
     if (name && String(name).trim()) {
       searchCond.push({ name: { $regex: String(name).trim(), $options: "i" } });
@@ -226,6 +229,7 @@ export class IncomeService {
           date: 1,
           status: 1,
           source: 1,
+          incomeType: 1,
           tags: 1,
           amountCents: 1,
           amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
@@ -288,6 +292,7 @@ export class IncomeService {
           date: 1,
           tags: 1,
           source: 1,
+          incomeType: 1,
           notes: 1,
           amountCents: 1,
           amount: {
@@ -328,6 +333,7 @@ export class IncomeService {
         amountCents,
         date: body.date ? new Date(body.date) : new Date(),
         source: body.source ?? 'manual',
+        incomeType: body.incomeType ?? IncomeType.tfn,
         tags: body.tags ?? [],
         files: [],
         notes: body.notes ?? null,
@@ -348,6 +354,7 @@ export class IncomeService {
           date: income.date,
           tags: income.tags,
           source: income.source,
+          incomeType: income.incomeType,
         },
         session,
       );
@@ -382,6 +389,7 @@ export class IncomeService {
         date: income.date,
         tags: income.tags ?? [],
         source: income.source,
+        incomeType: income.incomeType,
       };
 
       const updateDto: any = this.commonService.buildUpdateFields<EditIncomeDto>(
@@ -412,6 +420,7 @@ export class IncomeService {
         date: income.date,
         tags: income.tags ?? [],
         source: income.source,
+        incomeType: income.incomeType,
       };
 
       // user analytics: reflect edit (reverse old, apply new inside service)
@@ -460,6 +469,7 @@ export class IncomeService {
         date: income.date,
         tags: income.tags ?? [],
         source: income.source,
+        incomeType: income.incomeType,
       };
 
       // actually delete the income
@@ -474,6 +484,7 @@ export class IncomeService {
           date: snap.date,
           tags: snap.tags,
           source: snap.source,
+          incomeType: snap.incomeType,
         },
         session,
       );

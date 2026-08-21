@@ -26,12 +26,14 @@ export class UserAnalyticsController {
     @Roles(USER_ROLE.user, USER_ROLE.admin)
     @ApiQuery({ name: 'anchor', required: false })
     @ApiQuery({ name: 'range', required: false, description: '7d | 14d | 30d' })
+    @ApiQuery({ name: 'incomeSource', required: false, description: 'manual | import | estimate — filters the incomeByType breakdown only' })
     async getPeriodDashboard(
         @Query('anchor') anchor: string,
         @Query('range', new DefaultValuePipe('7d')) range: RangeKey,
+        @Query('incomeSource') incomeSource: string,
         @CurrentUser() user: IUser,
     ) {
-        return this.userAnalyticsService.getPeriodDashboard(user, range, anchor);
+        return this.userAnalyticsService.getPeriodDashboard(user, range, anchor, incomeSource);
     }
 
     @Get('balances')

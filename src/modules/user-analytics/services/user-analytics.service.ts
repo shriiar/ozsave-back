@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
 import { DateTime } from 'luxon';
@@ -9,6 +9,7 @@ import { IUser } from 'src/modules/users/user/users.interface';
 import { User } from 'src/modules/users/user/users.model';
 import { Billing } from 'src/modules/billing/billing.model';
 import { BillingFrequency } from 'src/modules/billing/billing.interface';
+import { IncomeSource } from 'src/modules/income/income.model';
 
 type RangeKey = '7d' | '14d' | '30d';
 
@@ -30,7 +31,16 @@ export class UserAnalyticsService {
     @InjectConnection() private readonly connection: mongoose.Connection,
   ) { }
 
-  async getPeriodDashboard(user: IUser, range: RangeKey = '7d', anchor?: string) {
+  async getPeriodDashboard(
+    user: IUser,
+    range: RangeKey = '7d',
+    anchor?: string,
+    incomeSource?: string,
+  ) {
+    if (incomeSource && !Object.values(IncomeSource).includes(incomeSource as IncomeSource)) {
+      throw new BadRequestException('incomeSource must be one of: manual, import, estimate');
+    }
+
     const tz = 'Australia/Melbourne';
 
     const endDayKey = anchor ?? this.todayKey(tz);
@@ -145,6 +155,20 @@ export class UserAnalyticsService {
       curTotalCostCents: cur.totals.costCents,
     });
 
+    // ---------- INCOME TYPE PIE (current period), optionally filtered by source ----------
+    const currentIncomeTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, currentKeys, incomeSource);
+    const prevIncomeTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, prevKeys, incomeSource);
+
+    const curTotalIncomeTypeCents = Object.values(currentIncomeTypeCents).reduce((s, n) => s + n, 0);
+
+    const incomeTypePie = this.buildIncomeTypePie(currentIncomeTypeCents, curTotalIncomeTypeCents);
+
+    const incomeTypeInsights = this.buildIncomeTypeInsights({
+      currentTypeCents: currentIncomeTypeCents,
+      prevTypeCents: prevIncomeTypeCents,
+      curTotalIncomeCents: curTotalIncomeTypeCents,
+    });
+
     // ---------- COST TRENDS 30D (rolling) ----------
     const trend = buildRowsAndTotals(trendKeys);
     const costTrends = this.buildCostTrends(trendKeys, trend.rows);
@@ -203,6 +227,7 @@ export class UserAnalyticsService {
 
       breakdown: {
         costByCategory: pie,
+        incomeByType: incomeTypePie,
       },
 
       comparison,
@@ -216,6 +241,7 @@ export class UserAnalyticsService {
       incomeMetrics,
       incomeTrends30d,
       incomeAlerts,
+      incomeTypeInsights,
 
       billingSavingsPlanner,
     };
@@ -489,6 +515,96 @@ export class UserAnalyticsService {
 
     if (worst && (worst.deltaPct ?? 0) >= 10) {
       headline = `You overspent on ${worst.category} by ${worst.deltaPct}%.`;
+    }
+
+    return { top3, headline };
+  }
+
+  // -------------------- Income type sums --------------------
+  private sumIncomeTypeCentsForKeys(
+    byDayKey: Map<string, any>,
+    keys: string[],
+    sourceFilter?: string,
+  ) {
+    const out: Record<string, number> = {};
+
+    for (const dayKey of keys) {
+      const d = byDayKey.get(dayKey);
+      if (!d) continue;
+
+      const byTypeSource = d?.incomeByTypeSource ?? {};
+      const entries = byTypeSource instanceof Map ? Array.from(byTypeSource.entries()) : Object.entries(byTypeSource);
+
+      for (const [rawKey, rawVal] of entries) {
+        const [rawType, rawSource] = String(rawKey).split(':');
+        if (sourceFilter && rawSource !== sourceFilter) continue;
+
+        const key = (rawType || 'tfn').trim() || 'tfn';
+        const cents = Number(rawVal) || 0;
+        if (cents === 0) continue;
+        out[key] = (out[key] ?? 0) + cents;
+      }
+    }
+
+    return out;
+  }
+
+  private buildIncomeTypePie(typeCents: Record<string, number>, totalIncomeCents: number) {
+    const rows = Object.entries(typeCents)
+      .map(([incomeType, cents]) => ({
+        incomeType,
+        cents: Number(cents) || 0,
+      }))
+      .filter((x) => x.cents > 0)
+      .sort((a, b) => b.cents - a.cents);
+
+    return rows.map((r) => ({
+      incomeType: r.incomeType,
+      amount: this.toDollars(r.cents),
+      percent:
+        totalIncomeCents > 0
+          ? Number(((r.cents / totalIncomeCents) * 100).toFixed(1))
+          : 0,
+    }));
+  }
+
+  private buildIncomeTypeInsights(args: {
+    currentTypeCents: Record<string, number>;
+    prevTypeCents: Record<string, number>;
+    curTotalIncomeCents: number;
+  }) {
+    const { currentTypeCents, prevTypeCents, curTotalIncomeCents } = args;
+
+    const curRows = Object.entries(currentTypeCents)
+      .map(([incomeType, cents]) => ({ incomeType, cents: Number(cents) || 0 }))
+      .filter((x) => x.cents > 0)
+      .sort((a, b) => b.cents - a.cents);
+
+    const top3 = curRows.slice(0, 3).map((r) => {
+      const prevCents = Number(prevTypeCents[r.incomeType] ?? 0);
+      const deltaCents = r.cents - prevCents;
+      const deltaPct = prevCents === 0 ? null : Number(((deltaCents / prevCents) * 100).toFixed(1));
+      const currentSharePct =
+        curTotalIncomeCents > 0 ? Number(((r.cents / curTotalIncomeCents) * 100).toFixed(1)) : 0;
+
+      return {
+        incomeType: r.incomeType,
+        current: this.toDollars(r.cents),
+        previous: this.toDollars(prevCents),
+        delta: this.toDollars(deltaCents),
+        deltaPct,
+        currentSharePct,
+      };
+    });
+
+    let headline: string | null = null;
+    const biggestMove = top3
+      .filter((x) => x.deltaPct !== null)
+      .sort((a, b) => Math.abs(b.deltaPct ?? 0) - Math.abs(a.deltaPct ?? 0))[0];
+
+    if (biggestMove && Math.abs(biggestMove.deltaPct ?? 0) >= 10) {
+      const direction = (biggestMove.deltaPct ?? 0) >= 0 ? 'grew' : 'shrank';
+      headline = `Your ${biggestMove.incomeType.toUpperCase()} income share ${direction} ${Math.abs(biggestMove.deltaPct ?? 0)}% this period.`;
     }
 
     return { top3, headline };

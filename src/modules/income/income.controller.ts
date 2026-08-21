@@ -29,6 +29,7 @@ export class IncomeController {
     @ApiQuery({ name: "cursor", required: false, description: "Base64 cursor token for infinite scroll" })
     @ApiQuery({ name: "name", required: false })
     @ApiQuery({ name: "source", required: false })
+    @ApiQuery({ name: "incomeType", required: false, description: "tfn | abn | cash" })
     @ApiQuery({ name: "from", required: false })
     @ApiQuery({ name: "to", required: false })
     @ApiQuery({ name: "sortBy", required: false })
@@ -37,22 +38,23 @@ export class IncomeController {
       @Query("page") pageRaw: string,
       @Query("limit") limitRaw: string,
       @Query("cursor") cursor: string,
-    
+
       @Query("name") name: string,
       @Query("source") source: string,
+      @Query("incomeType") incomeType: string,
       @Query("from") from: string, // keep string, parse in service like costs
       @Query("to") to: string,
-    
+
       @Query("sortBy") sortBy: string,
       @Query("sortOrder") sortOrderRaw: string,
-    
+
       @CurrentUser() user: IUser
     ) {
       const page = pageRaw ? Number(pageRaw) : 1;
       const limit = limitRaw ? Number(limitRaw) : 10;
       const sortOrder = sortOrderRaw ? Number(sortOrderRaw) : -1;
-    
-      const filter = { cursor, name, source, from, to, sortBy, sortOrder };
+
+      const filter = { cursor, name, source, incomeType, from, to, sortBy, sortOrder };
     
       const cursorClean = typeof cursor === "string" ? cursor.trim() : "";
     
