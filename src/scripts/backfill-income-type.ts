@@ -96,7 +96,15 @@ async function main() {
       const [userId, houseId, dayKey] = bucketKey.split('|');
       ops.push({
         updateOne: {
-          filter: { user: userId, house: houseId, dayKey },
+          // UserAnalyticsSchema declares user/house via `@Prop({ type: Types.ObjectId, ... })`,
+          // which the @nestjs/mongoose decorator pipeline resolves to a Mixed schema path (not
+          // a real ObjectId SchemaType) — Mixed paths do NOT auto-cast strings to ObjectId in
+          // query filters, so passing the string form here would silently match zero documents.
+          filter: {
+            user: new mongoose.Types.ObjectId(userId),
+            house: new mongoose.Types.ObjectId(houseId),
+            dayKey,
+          },
           update: { $set: { incomeByTypeSource: typeSourceMap } },
           upsert: false,
         },
