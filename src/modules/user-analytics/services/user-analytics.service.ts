@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
 import { DateTime } from 'luxon';
@@ -9,7 +9,6 @@ import { IUser } from 'src/modules/users/user/users.interface';
 import { User } from 'src/modules/users/user/users.model';
 import { Billing } from 'src/modules/billing/billing.model';
 import { BillingFrequency } from 'src/modules/billing/billing.interface';
-import { IncomeSource } from 'src/modules/income/income.model';
 
 type RangeKey = '7d' | '14d' | '30d';
 
@@ -35,12 +34,7 @@ export class UserAnalyticsService {
     user: IUser,
     range: RangeKey = '7d',
     anchor?: string,
-    incomeSource?: string,
   ) {
-    if (incomeSource && !Object.values(IncomeSource).includes(incomeSource as IncomeSource)) {
-      throw new BadRequestException('incomeSource must be one of: manual, import, estimate');
-    }
-
     const tz = 'Australia/Melbourne';
 
     const endDayKey = anchor ?? this.todayKey(tz);
@@ -155,9 +149,9 @@ export class UserAnalyticsService {
       curTotalCostCents: cur.totals.costCents,
     });
 
-    // ---------- INCOME TYPE PIE (current period), optionally filtered by source ----------
-    const currentIncomeTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, currentKeys, incomeSource);
-    const prevIncomeTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, prevKeys, incomeSource);
+    // ---------- INCOME TYPE PIE (current period): TFN / ABN / Cash, all sources combined ----------
+    const currentIncomeTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, currentKeys);
+    const prevIncomeTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, prevKeys);
 
     const curTotalIncomeTypeCents = Object.values(currentIncomeTypeCents).reduce((s, n) => s + n, 0);
 
@@ -168,6 +162,9 @@ export class UserAnalyticsService {
       prevTypeCents: prevIncomeTypeCents,
       curTotalIncomeCents: curTotalIncomeTypeCents,
     });
+
+    // ---------- INCOME SOURCE PIE (current period): Manual vs Estimate ----------
+    const incomeSourcePie = this.buildIncomeSourcePie(cur.totals);
 
     // ---------- COST TRENDS 30D (rolling) ----------
     const trend = buildRowsAndTotals(trendKeys);
@@ -228,6 +225,7 @@ export class UserAnalyticsService {
       breakdown: {
         costByCategory: pie,
         incomeByType: incomeTypePie,
+        incomeBySource: incomeSourcePie,
       },
 
       comparison,
@@ -521,11 +519,7 @@ export class UserAnalyticsService {
   }
 
   // -------------------- Income type sums --------------------
-  private sumIncomeTypeCentsForKeys(
-    byDayKey: Map<string, any>,
-    keys: string[],
-    sourceFilter?: string,
-  ) {
+  private sumIncomeTypeCentsForKeys(byDayKey: Map<string, any>, keys: string[]) {
     const out: Record<string, number> = {};
 
     for (const dayKey of keys) {
@@ -536,8 +530,7 @@ export class UserAnalyticsService {
       const entries = byTypeSource instanceof Map ? Array.from(byTypeSource.entries()) : Object.entries(byTypeSource);
 
       for (const [rawKey, rawVal] of entries) {
-        const [rawType, rawSource] = String(rawKey).split(':');
-        if (sourceFilter && rawSource !== sourceFilter) continue;
+        const [rawType] = String(rawKey).split(':');
 
         const key = (rawType || 'tfn').trim() || 'tfn';
         const cents = Number(rawVal) || 0;
@@ -608,6 +601,22 @@ export class UserAnalyticsService {
     }
 
     return { top3, headline };
+  }
+
+  // -------------------- Income source pie (Manual vs Estimate) --------------------
+  private buildIncomeSourcePie(totals: { manualCents: number; estimateCents: number }) {
+    const totalCents = totals.manualCents + totals.estimateCents;
+
+    const rows = [
+      { source: 'manual', cents: totals.manualCents },
+      { source: 'estimate', cents: totals.estimateCents },
+    ].filter((x) => x.cents > 0);
+
+    return rows.map((r) => ({
+      source: r.source,
+      amount: this.toDollars(r.cents),
+      percent: totalCents > 0 ? Number(((r.cents / totalCents) * 100).toFixed(1)) : 0,
+    }));
   }
 
   // -------------------- Cost trends (rolling 30d) --------------------

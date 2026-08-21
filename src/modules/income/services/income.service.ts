@@ -383,13 +383,26 @@ export class IncomeService {
 
       if (!income) throw new BadRequestException('Invalid request');
 
+      // Mongoose fills in the schema default ('tfn') at hydration time even when
+      // the raw stored doc predates this field entirely — that default is
+      // indistinguishable from a real, explicitly-saved 'tfn' unless we check
+      // $isDefault(). Treat a defaulted value as "never actually classified" so
+      // we don't wrongly skip/reverse an incomeByTypeSource bucket that was
+      // never populated for this income (see onIncomeEdit's fast-path guard).
+      const oldIncomeTypeWasDefaulted = income.$isDefault('incomeType');
+      if (oldIncomeTypeWasDefaulted) {
+        // materialize it now so it's actually persisted on save, closing the
+        // gap for any future edit of this same income
+        income.markModified('incomeType');
+      }
+
       // snapshot BEFORE changes for user analytics
       const oldSnap = {
         amountCents: income.amountCents,
         date: income.date,
         tags: income.tags ?? [],
         source: income.source,
-        incomeType: income.incomeType,
+        incomeType: oldIncomeTypeWasDefaulted ? undefined : income.incomeType,
       };
 
       const updateDto: any = this.commonService.buildUpdateFields<EditIncomeDto>(
@@ -461,6 +474,12 @@ export class IncomeService {
         throw new BadRequestException('Invalid request');
       }
 
+      // see editIncome() for why $isDefault matters here: a legacy income whose
+      // incomeType was never actually persisted must not be treated as a real
+      // 'tfn' — otherwise deleting it would wrongly decrement a bucket that was
+      // never incremented for it in the first place.
+      const incomeTypeWasDefaulted = income.$isDefault('incomeType');
+
       // snapshot BEFORE delete for analytics
       const snap = {
         userId: new Types.ObjectId(income.addedBy as any),
@@ -469,7 +488,7 @@ export class IncomeService {
         date: income.date,
         tags: income.tags ?? [],
         source: income.source,
-        incomeType: income.incomeType,
+        incomeType: incomeTypeWasDefaulted ? undefined : income.incomeType,
       };
 
       // actually delete the income
