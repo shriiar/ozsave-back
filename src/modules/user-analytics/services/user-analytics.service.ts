@@ -149,22 +149,27 @@ export class UserAnalyticsService {
       curTotalCostCents: cur.totals.costCents,
     });
 
-    // ---------- INCOME TYPE PIE (current period): TFN / ABN / Cash, all sources combined ----------
-    const currentIncomeTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, currentKeys);
-    const prevIncomeTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, prevKeys);
+    // ---------- INCOME TYPE PIES (current period): TFN / ABN / Cash, one breakdown per source ----------
+    // Manual and estimate are never summed together here — an estimated shift and the
+    // paycheck that later settles it are two separate real-world events, so merging them
+    // into one number would double-count the same money. Each source gets its own pie.
+    const buildTypeBreakdown = (sourceFilter: 'manual' | 'estimate') => {
+      const currentTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, currentKeys, sourceFilter);
+      const prevTypeCents = this.sumIncomeTypeCentsForKeys(byDayKey, prevKeys, sourceFilter);
+      const curTotalTypeCents = Object.values(currentTypeCents).reduce((s, n) => s + n, 0);
 
-    const curTotalIncomeTypeCents = Object.values(currentIncomeTypeCents).reduce((s, n) => s + n, 0);
+      return {
+        pie: this.buildIncomeTypePie(currentTypeCents, curTotalTypeCents),
+        insights: this.buildIncomeTypeInsights({
+          currentTypeCents,
+          prevTypeCents,
+          curTotalIncomeCents: curTotalTypeCents,
+        }),
+      };
+    };
 
-    const incomeTypePie = this.buildIncomeTypePie(currentIncomeTypeCents, curTotalIncomeTypeCents);
-
-    const incomeTypeInsights = this.buildIncomeTypeInsights({
-      currentTypeCents: currentIncomeTypeCents,
-      prevTypeCents: prevIncomeTypeCents,
-      curTotalIncomeCents: curTotalIncomeTypeCents,
-    });
-
-    // ---------- INCOME SOURCE PIE (current period): Manual vs Estimate ----------
-    const incomeSourcePie = this.buildIncomeSourcePie(cur.totals);
+    const manualTypeBreakdown = buildTypeBreakdown('manual');
+    const estimateTypeBreakdown = buildTypeBreakdown('estimate');
 
     // ---------- COST TRENDS 30D (rolling) ----------
     const trend = buildRowsAndTotals(trendKeys);
@@ -224,8 +229,10 @@ export class UserAnalyticsService {
 
       breakdown: {
         costByCategory: pie,
-        incomeByType: incomeTypePie,
-        incomeBySource: incomeSourcePie,
+        incomeByType: {
+          manual: manualTypeBreakdown.pie,
+          estimate: estimateTypeBreakdown.pie,
+        },
       },
 
       comparison,
@@ -239,7 +246,10 @@ export class UserAnalyticsService {
       incomeMetrics,
       incomeTrends30d,
       incomeAlerts,
-      incomeTypeInsights,
+      incomeTypeInsights: {
+        manual: manualTypeBreakdown.insights,
+        estimate: estimateTypeBreakdown.insights,
+      },
 
       billingSavingsPlanner,
     };
@@ -519,7 +529,7 @@ export class UserAnalyticsService {
   }
 
   // -------------------- Income type sums --------------------
-  private sumIncomeTypeCentsForKeys(byDayKey: Map<string, any>, keys: string[]) {
+  private sumIncomeTypeCentsForKeys(byDayKey: Map<string, any>, keys: string[], sourceFilter: 'manual' | 'estimate') {
     const out: Record<string, number> = {};
 
     for (const dayKey of keys) {
@@ -530,7 +540,8 @@ export class UserAnalyticsService {
       const entries = byTypeSource instanceof Map ? Array.from(byTypeSource.entries()) : Object.entries(byTypeSource);
 
       for (const [rawKey, rawVal] of entries) {
-        const [rawType] = String(rawKey).split(':');
+        const [rawType, rawSource] = String(rawKey).split(':');
+        if (rawSource !== sourceFilter) continue;
 
         const key = (rawType || 'tfn').trim() || 'tfn';
         const cents = Number(rawVal) || 0;
@@ -601,22 +612,6 @@ export class UserAnalyticsService {
     }
 
     return { top3, headline };
-  }
-
-  // -------------------- Income source pie (Manual vs Estimate) --------------------
-  private buildIncomeSourcePie(totals: { manualCents: number; estimateCents: number }) {
-    const totalCents = totals.manualCents + totals.estimateCents;
-
-    const rows = [
-      { source: 'manual', cents: totals.manualCents },
-      { source: 'estimate', cents: totals.estimateCents },
-    ].filter((x) => x.cents > 0);
-
-    return rows.map((r) => ({
-      source: r.source,
-      amount: this.toDollars(r.cents),
-      percent: totalCents > 0 ? Number(((r.cents / totalCents) * 100).toFixed(1)) : 0,
-    }));
   }
 
   // -------------------- Cost trends (rolling 30d) --------------------
