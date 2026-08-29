@@ -59,9 +59,6 @@ export class UserAnalytics {
     @Prop({ type: Map, of: Number, default: {} })
     incomeBySource?: Map<string, number>; // source -> cents ("manual","import","estimate")
 
-    @Prop({ type: Map, of: Number, default: {} })
-    incomeByTypeSource?: Map<string, number>; // "<incomeType>:<source>" -> cents (e.g. "tfn:manual")
-
     createdAt: Date;
     updatedAt: Date;
 }

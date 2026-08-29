@@ -17,7 +17,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Types } from 'mongoose';
-import { IncomeSource, IncomeStatus, IncomeType } from './income.model';
+import { IncomeSource, IncomeStatus } from './income.model';
 
 class FileDto {
   @ApiProperty({ example: 'file_123' })
@@ -63,11 +63,6 @@ export class AddIncomeDto {
   @IsOptional()
   @IsEnum(IncomeSource, { message: 'source must be manual, import, or estimate' })
   source?: IncomeSource;
-
-  @ApiProperty({ required: false, enum: IncomeType, example: IncomeType.tfn })
-  @IsOptional()
-  @IsEnum(IncomeType, { message: 'incomeType must be tfn, abn, or cash' })
-  incomeType?: IncomeType;
 
   @ApiProperty({ required: false, example: ['salary', 'tfn'], type: [String] })
   @IsOptional()
@@ -124,17 +119,6 @@ export class EditIncomeDto {
     message: 'source must be one of: manual, import, estimate',
   })
   source?: IncomeSource;
-
-  @ApiProperty({
-    required: false,
-    enum: IncomeType,
-    example: IncomeType.tfn,
-  })
-  @IsOptional()
-  @IsEnum(IncomeType, {
-    message: 'incomeType must be one of: tfn, abn, cash',
-  })
-  incomeType?: IncomeType;
 
   @ApiProperty({ required: false, example: ['salary', 'side-hustle'] })
   @IsOptional()

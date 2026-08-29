@@ -5,7 +5,7 @@ import { CommonService } from 'src/common/services/common.service';
 import { House } from 'src/modules/house/house.model';
 import { AddIncomeDto, EditIncomeDto } from '../income.validation';
 import { IUser } from 'src/modules/users/user/users.interface';
-import { Income, IncomeType } from '../income.model';
+import { Income } from '../income.model';
 import * as moment from 'moment-timezone';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { toCents } from 'src/utils';
@@ -35,7 +35,7 @@ export class IncomeService {
     limit = limit || 10;
     const skip = (page - 1) * limit;
 
-    let { name, source, incomeType, from, to, sortBy, sortOrder } = filter;
+    let { name, source, from, to, sortBy, sortOrder } = filter;
 
     // Parse dates in user timezone (same as costs)
     if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
@@ -51,7 +51,6 @@ export class IncomeService {
     if (to) searchCond.push({ date: { $lte: to } });
 
     if (source) searchCond.push({ source });
-    if (incomeType) searchCond.push({ incomeType });
 
     if (name) {
       searchCond.push({
@@ -80,7 +79,6 @@ export class IncomeService {
           date: 1,
           status: 1,
           source: 1,
-          incomeType: 1,
           amountCents: 1,
           amount: { $round: [{ $divide: ['$amountCents', 100] }, 2] },
         },
@@ -135,7 +133,7 @@ export class IncomeService {
   ) {
     limit = Number(limit) || 10;
   
-    let { name, source, incomeType, from, to, sortBy = "date", sortOrder = -1 } = filter;
+    let { name, source, from, to, sortBy = "date", sortOrder = -1 } = filter;
   
     sortOrder = Number(sortOrder) === 1 ? 1 : -1;
   
@@ -165,7 +163,6 @@ export class IncomeService {
     if (to) searchCond.push({ date: { $lte: to } });
   
     if (source && source !== "all") searchCond.push({ source });
-    if (incomeType && incomeType !== "all") searchCond.push({ incomeType });
   
     if (name && String(name).trim()) {
       searchCond.push({ name: { $regex: String(name).trim(), $options: "i" } });
@@ -229,7 +226,6 @@ export class IncomeService {
           date: 1,
           status: 1,
           source: 1,
-          incomeType: 1,
           tags: 1,
           amountCents: 1,
           amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
@@ -292,7 +288,6 @@ export class IncomeService {
           date: 1,
           tags: 1,
           source: 1,
-          incomeType: 1,
           notes: 1,
           amountCents: 1,
           amount: {
@@ -333,7 +328,6 @@ export class IncomeService {
         amountCents,
         date: body.date ? new Date(body.date) : new Date(),
         source: body.source ?? 'manual',
-        incomeType: body.incomeType ?? IncomeType.tfn,
         tags: body.tags ?? [],
         files: [],
         notes: body.notes ?? null,
@@ -354,7 +348,6 @@ export class IncomeService {
           date: income.date,
           tags: income.tags,
           source: income.source,
-          incomeType: income.incomeType,
         },
         session,
       );
@@ -383,31 +376,12 @@ export class IncomeService {
 
       if (!income) throw new BadRequestException('Invalid request');
 
-      // Mongoose fills in the schema default at hydration time even when the raw
-      // stored doc predates a field entirely (both `incomeType` and `source` have
-      // schema defaults) — that default is indistinguishable from a real,
-      // explicitly-saved value unless we check $isDefault(). Treat a defaulted
-      // value as "never actually classified" so we don't wrongly skip/reverse an
-      // incomeByTypeSource / incomeBySource bucket that was never populated for
-      // this income (see onIncomeEdit's fast-path guard).
-      const oldIncomeTypeWasDefaulted = income.$isDefault('incomeType');
-      const oldSourceWasDefaulted = income.$isDefault('source');
-      if (oldIncomeTypeWasDefaulted) {
-        // materialize it now so it's actually persisted on save, closing the
-        // gap for any future edit of this same income
-        income.markModified('incomeType');
-      }
-      if (oldSourceWasDefaulted) {
-        income.markModified('source');
-      }
-
       // snapshot BEFORE changes for user analytics
       const oldSnap = {
         amountCents: income.amountCents,
         date: income.date,
         tags: income.tags ?? [],
-        source: oldSourceWasDefaulted ? undefined : income.source,
-        incomeType: oldIncomeTypeWasDefaulted ? undefined : income.incomeType,
+        source: income.source,
       };
 
       const updateDto: any = this.commonService.buildUpdateFields<EditIncomeDto>(
@@ -438,7 +412,6 @@ export class IncomeService {
         date: income.date,
         tags: income.tags ?? [],
         source: income.source,
-        incomeType: income.incomeType,
       };
 
       // user analytics: reflect edit (reverse old, apply new inside service)
@@ -479,13 +452,6 @@ export class IncomeService {
         throw new BadRequestException('Invalid request');
       }
 
-      // see editIncome() for why $isDefault matters here: a legacy income whose
-      // incomeType/source were never actually persisted must not be treated as
-      // real values — otherwise deleting it would wrongly decrement a bucket
-      // that was never incremented for it in the first place.
-      const incomeTypeWasDefaulted = income.$isDefault('incomeType');
-      const sourceWasDefaulted = income.$isDefault('source');
-
       // snapshot BEFORE delete for analytics
       const snap = {
         userId: new Types.ObjectId(income.addedBy as any),
@@ -493,8 +459,7 @@ export class IncomeService {
         amountCents: income.amountCents,
         date: income.date,
         tags: income.tags ?? [],
-        source: sourceWasDefaulted ? undefined : income.source,
-        incomeType: incomeTypeWasDefaulted ? undefined : income.incomeType,
+        source: income.source,
       };
 
       // actually delete the income
@@ -509,7 +474,6 @@ export class IncomeService {
           date: snap.date,
           tags: snap.tags,
           source: snap.source,
-          incomeType: snap.incomeType,
         },
         session,
       );
