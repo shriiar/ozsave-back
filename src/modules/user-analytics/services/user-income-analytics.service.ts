@@ -18,6 +18,7 @@ interface IncomeAddInput {
   date: Date | string | number;
   tags?: string[];
   source?: string; // IncomeSource enum as string
+  incomeType?: string; // IncomeType enum as string
 }
 
 interface IncomeEditInput {
@@ -28,12 +29,14 @@ interface IncomeEditInput {
     date: Date | string | number;
     tags?: string[];
     source?: string;
+    incomeType?: string;
   };
   next: {
     amountCents: number;
     date: Date | string | number;
     tags?: string[];
     source?: string;
+    incomeType?: string;
   };
 }
 
@@ -44,6 +47,7 @@ interface IncomeDeleteInput {
   date: Date | string | number;
   tags?: string[];
   source?: string;
+  incomeType?: string;
 }
 
 @Injectable()
@@ -66,6 +70,7 @@ export class UserIncomeAnalyticsService {
       countDelta: 1,
       tags: input.tags ?? [],
       source: input.source,
+      incomeType: input.incomeType,
       session,
     });
   }
@@ -79,6 +84,7 @@ export class UserIncomeAnalyticsService {
       countDelta: -1,
       tags: input.tags ?? [],
       source: input.source,
+      incomeType: input.incomeType,
       session,
     });
   }
@@ -93,15 +99,18 @@ export class UserIncomeAnalyticsService {
     const newTags = input.next.tags ?? [];
     const oldSource = input.old.source;
     const newSource = input.next.source;
+    const oldIncomeType = input.old.incomeType;
+    const newIncomeType = input.next.incomeType;
 
     const tagsUnchanged =
       oldTags.length === newTags.length &&
       oldTags.every(t => newTags.includes(t));
 
     const sourceUnchanged = oldSource === newSource;
+    const incomeTypeUnchanged = oldIncomeType === newIncomeType;
 
-    // If same calendar day AND tags/source unchanged, we can do a simple diff
-    if (sameDay && tagsUnchanged && sourceUnchanged) {
+    // If same calendar day AND tags/source/incomeType unchanged, we can do a simple diff
+    if (sameDay && tagsUnchanged && sourceUnchanged && incomeTypeUnchanged) {
       const diff = newAmt - oldAmt;
       if (diff === 0) return;
 
@@ -113,6 +122,7 @@ export class UserIncomeAnalyticsService {
         countDelta: 0,
         tags: newTags,
         source: newSource,
+        incomeType: newIncomeType,
         session,
       });
       return;
@@ -127,6 +137,7 @@ export class UserIncomeAnalyticsService {
       countDelta: -1,
       tags: oldTags,
       source: oldSource,
+      incomeType: oldIncomeType,
       session,
     });
 
@@ -139,6 +150,7 @@ export class UserIncomeAnalyticsService {
       countDelta: 1,
       tags: newTags,
       source: newSource,
+      incomeType: newIncomeType,
       session,
     });
   }
@@ -175,6 +187,7 @@ export class UserIncomeAnalyticsService {
     countDelta: number;  // +/-1 or 0
     tags?: string[];
     source?: string;
+    incomeType?: string;
     session?: ClientSession;
   }) {
     const userId = this.toId(args.userId);
@@ -205,6 +218,12 @@ export class UserIncomeAnalyticsService {
     // source breakdown
     if (args.source) {
       const key = `incomeBySource.${args.source}`;
+      inc[key] = (inc[key] ?? 0) + args.amountDelta;
+    }
+
+    // incomeType x source breakdown
+    if (args.incomeType && args.source) {
+      const key = `incomeByTypeSource.${args.incomeType}:${args.source}`;
       inc[key] = (inc[key] ?? 0) + args.amountDelta;
     }
 
