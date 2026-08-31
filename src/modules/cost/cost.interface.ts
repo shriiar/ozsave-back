@@ -28,10 +28,16 @@ export enum CostCategory {
     groceries = "groceries",
     rent = "rent",
     utilities = "utilities",
-    transport = "transport",
+    transport = "transport", // displayed as "Public Transport" on the frontend — value unchanged, label only
+    private_transport = "private_transport",
     eating_out = "eating_out",
     shopping = "shopping",
     health = "health",
     entertainment = "entertainment",
+    education = "education",
+    subscriptions = "subscriptions",
+    personal_care = "personal_care",
+    insurance = "insurance",
+    travel = "travel",
     other = "other"
 }
