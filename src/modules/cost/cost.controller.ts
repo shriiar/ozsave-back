@@ -31,6 +31,7 @@ export class CostController {
     @ApiQuery({ name: "cursor", required: false, description: "Base64 cursor token for infinite scroll" })
     @ApiQuery({ name: "paidBy", required: false })
     @ApiQuery({ name: "isOnlyUserCost", required: false })
+    @ApiQuery({ name: "category", required: false, description: "Filter by CostCategory (e.g. groceries, rent, transport, private_transport, education...). Use \"all\" to clear the filter in cursor mode." })
     @ApiQuery({ name: "from", required: false })
     @ApiQuery({ name: "to", required: false })
     @ApiQuery({ name: "sortBy", required: false })
@@ -39,27 +40,29 @@ export class CostController {
       @Query("page") pageRaw: string,
       @Query("limit") limitRaw: string,
       @Query("cursor") cursor: string,
-    
+
       @Query("paidBy") paidBy: string | Types.ObjectId,
       @Query("isOnlyUserCost") isOnlyUserCostRaw: string,
+      @Query("category") category: string,
       @Query("from") from: string,
       @Query("to") to: string,
-    
+
       @Query("sortBy") sortBy: string,
       @Query("sortOrder") sortOrderRaw: string,
-    
+
       @CurrentUser() user: IUser
     ) {
       const page = pageRaw ? Number(pageRaw) : 1;
       const limit = limitRaw ? Number(limitRaw) : 10;
-    
+
       const isOnlyUserCost = isOnlyUserCostRaw === "true" || isOnlyUserCostRaw === "1";
       const sortOrder = sortOrderRaw ? Number(sortOrderRaw) : -1;
-    
+
       const filter = {
         cursor,
         paidBy,
         isOnlyUserCost,
+        category,
         from,
         to,
         sortBy,

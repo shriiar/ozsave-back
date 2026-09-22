@@ -42,7 +42,7 @@ export class CostService {
         limit = limit || 10;
         const skip = (page - 1) * limit;
 
-        let { paidBy, isOnlyUserCost, from, to, sortBy, sortOrder } = filter;
+        let { paidBy, isOnlyUserCost, category, from, to, sortBy, sortOrder } = filter;
 
         // If from and to are provided, parse them; otherwise default to today
         if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
@@ -71,6 +71,9 @@ export class CostService {
         }
         if (isOnlyUserCost) {
             searchCond.push({ paidBy: new Types.ObjectId(user._id) });
+        }
+        if (category) {
+            searchCond.push({ category });
         }
 
         const matchStage = {
@@ -103,6 +106,7 @@ export class CostService {
                     _id: 1,
                     name: 1,
                     date: 1,
+                    category: 1,
                     // expose dollars to UI
                     amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
                     amountCents: 1,
@@ -157,6 +161,7 @@ export class CostService {
         let {
           paidBy,
           isOnlyUserCost,
+          category,
           from,
           to,
           sortBy = "date",
@@ -199,7 +204,8 @@ export class CostService {
       
         if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
         if (isOnlyUserCost) searchCond.push({ paidBy: new Types.ObjectId(user._id) });
-      
+        if (category && category !== "all") searchCond.push({ category });
+
         // ✅ cursor
         const decoded = this.decodeCursor(cursor);
       
@@ -284,6 +290,7 @@ export class CostService {
               _id: 1,
               name: 1,
               date: 1,
+              category: 1,
               amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
               amountCents: 1,
               userShare: 1,
