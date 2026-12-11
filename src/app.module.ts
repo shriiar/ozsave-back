@@ -23,6 +23,7 @@ import { UserIncomeAnalyticsService } from './modules/user-analytics/services/us
 import { UserCostAnalyticsService } from './modules/user-analytics/services/user-cost-analytics.service';
 import { SettlementModule } from './modules/settlement/settlement.module';
 import { GemeniModule } from './modules/gemeni/gemeni.module';
+import { DeepseekModule } from './modules/deepseek/deepseek.module';
 
 @Module({
 	imports: [
@@ -49,6 +50,7 @@ import { GemeniModule } from './modules/gemeni/gemeni.module';
 		UserAnalyticsModule,
 		SettlementModule,
 		GemeniModule,
+		DeepseekModule,
 	],
 	controllers: [],
 	providers: [Logger, UserCostAnalyticsService],

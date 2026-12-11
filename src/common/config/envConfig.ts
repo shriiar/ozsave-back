@@ -30,4 +30,9 @@ export default <() => Record<EnvVariables, string | number>>(() => ({
 
 	GEMINI_API_KEY: process.env.GEMINI_API_KEY,
 	GEMINI_MODEL: process.env.GEMINI_MODEL,
+
+	DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+	DEEPSEEK_TRACKING_ID: process.env.DEEPSEEK_TRACKING_ID,
+	DEEPSEEK_NAME: process.env.DEEPSEEK_NAME,
+	DEEPSEEK_MODEL: process.env.DEEPSEEK_MODEL,
 }));
