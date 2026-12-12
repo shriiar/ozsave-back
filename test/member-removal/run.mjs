@@ -802,6 +802,25 @@ if (process.argv.includes('--scenario-income')) {
     process.exit(0);
 }
 
+// --scenario-personal: Ben with no house, a personal cost and an income, and an invite from Other House
+if (process.argv.includes('--scenario-personal')) {
+    for (const [key, p] of Object.entries(PEOPLE)) {
+        const u = await C.users.findOne({ email: p.email });
+        U[key] = { id: u._id.toString(), token: (await call(null, 'POST', '/auth/login', { email: p.email, password: PASSWORD })).data.accessToken };
+    }
+    TH = (await C.houses.findOne({ name: 'Test House' }))._id.toString();
+    OH = (await C.houses.findOne({ name: 'Other House' }))._id.toString();
+    await reset();
+    must(await leave('ben'), 'ben leaves');
+    U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+    must(await call(U.ben.token, 'POST', '/cost/add', { categorized: false, costs: [{ name: 'Lunch', amount: 12, category: 'eating_out', date: today() }] }), 'add cost');
+    must(await call(U.ben.token, 'POST', '/income/add', { name: 'Salary', amount: 1800, date: today() }), 'add income');
+    must(await call(U.dan.token, 'PUT', `/admin/invitation/${U.ben.id}`), 'dan invites ben');
+    console.log('Personal scene ready. Sign in as', PEOPLE.ben.email);
+    await client.close();
+    process.exit(0);
+}
+
 // --rebills: same as --scenario-bills, but keeps the existing accounts (so the app stays signed in)
 if (process.argv.includes('--rebills')) {
     for (const [key, p] of Object.entries(PEOPLE)) {
