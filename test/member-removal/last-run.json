@@ -1,0 +1,350 @@
+[
+  {
+    "id": "A1",
+    "title": "Admin removes a settled member",
+    "pass": true,
+    "detail": "200 User removed successfully"
+  },
+  {
+    "id": "A2",
+    "title": "Member leaves on their own (settled)",
+    "pass": true,
+    "detail": "200 Left house successfully"
+  },
+  {
+    "id": "A3",
+    "title": "Admin cannot remove themselves",
+    "pass": true,
+    "detail": "500 Admin can not remove himself"
+  },
+  {
+    "id": "A4",
+    "title": "Admin cannot leave without handing admin over",
+    "pass": true,
+    "detail": "403 Forbidden"
+  },
+  {
+    "id": "A5",
+    "title": "Admin cannot remove someone from another house",
+    "pass": true,
+    "detail": "500 Member not found"
+  },
+  {
+    "id": "A6",
+    "title": "After handing admin over, new admin can remove the old one",
+    "pass": true,
+    "detail": "old admin on admin route: 403; remove: 200 User removed successfully"
+  },
+  {
+    "id": "A7",
+    "title": "Removing everyone else leaves a house of one",
+    "pass": true,
+    "detail": "200/200"
+  },
+  {
+    "id": "A8",
+    "title": "Removing the same person twice fails safely",
+    "pass": true,
+    "detail": "2nd: 500 Member not found"
+  },
+  {
+    "id": "A9",
+    "title": "A regular member cannot remove anyone",
+    "pass": true,
+    "detail": "403 Forbidden"
+  },
+  {
+    "id": "B1",
+    "title": "Blocked while the member owes you",
+    "pass": true,
+    "detail": "500 Ben Member still has $10.00 to settle up in this house."
+  },
+  {
+    "id": "B2",
+    "title": "Blocked while you owe the member",
+    "pass": true,
+    "detail": "500 Ben Member still has $10.00 to settle up in this house."
+  },
+  {
+    "id": "B3",
+    "title": "Blocked while the member owes someone else",
+    "pass": true,
+    "detail": "500 Ben Member still has $10.00 to settle up in this house."
+  },
+  {
+    "id": "B4",
+    "title": "Allowed once everything is settled",
+    "pass": true,
+    "detail": "200 User removed successfully; ben owes ava 0c"
+  },
+  {
+    "id": "B5",
+    "title": "Member cannot leave while owing",
+    "pass": true,
+    "detail": "500 You still have $10.00 to settle up in this house."
+  },
+  {
+    "id": "B6",
+    "title": "Deleting an old settlement with someone who left can't reopen a debt",
+    "pass": true,
+    "detail": "delete: 500 Ben Member has left the house, so this payment can't be deleted any more.; ben owes ava 0c"
+  },
+  {
+    "id": "B7",
+    "title": "Blocked while partly settled",
+    "pass": true,
+    "detail": "500 Ben Member still has $5.00 to settle up in this house."
+  },
+  {
+    "id": "C1",
+    "title": "Your cost shared with them still lists them, by name",
+    "pass": true,
+    "detail": "sharedBy: Ava Admin, Ben Member"
+  },
+  {
+    "id": "C2",
+    "title": "A cost they paid and shared with you still shows (list and details)",
+    "pass": true,
+    "detail": "paidBy: Ben Member; in list: true"
+  },
+  {
+    "id": "C3",
+    "title": "A third housemate still sees their cost with them",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "id": "C4",
+    "title": "A cost that never involved you stays out of your list",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "id": "C7",
+    "title": "Changing the amount can't create a debt with someone who left",
+    "pass": true,
+    "detail": "edit: 500 Ben Member has left the house, so this cost's amount and split can't change any more. You can still edit the name, category, date and notes.; ben owes ava 0c"
+  },
+  {
+    "id": "C7b",
+    "title": "Renaming / notes on that cost still works",
+    "pass": true,
+    "detail": "200 House cost updated successfully"
+  },
+  {
+    "id": "C8",
+    "title": "Taking them off the split can't create a debt with them",
+    "pass": true,
+    "detail": "edit: 500 Ben Member has left the house, so this cost's amount and split can't change any more. You can still edit the name, category, date and notes.; ben owes ava 0c"
+  },
+  {
+    "id": "C9",
+    "title": "Adding someone who left to a cost is refused",
+    "pass": true,
+    "detail": "500 Someone on this isn't in the house any more. Refresh and try again."
+  },
+  {
+    "id": "C10",
+    "title": "Deleting that cost can't create a debt with them",
+    "pass": true,
+    "detail": "delete: 500 Ben Member has left the house, so this cost can't be deleted any more.; ben owes ava 0c"
+  },
+  {
+    "id": "C11",
+    "title": "A cost they paid can still be re-categorised",
+    "pass": true,
+    "detail": "200 House cost updated successfully"
+  },
+  {
+    "id": "C13",
+    "title": "Dashboard balances load after someone left",
+    "pass": true,
+    "detail": "200 {\"totals\":{\"youOwe\":0,\"owedToYou\":0,\"net\":0},\"youOwe\":[],\"owedToYou\":[]}"
+  },
+  {
+    "id": "D1",
+    "title": "Taken off running bill splits when removed",
+    "pass": true,
+    "detail": "200 User removed successfully; sharedBy 2"
+  },
+  {
+    "id": "D1b",
+    "title": "Taken off running bill splits when they leave",
+    "pass": true,
+    "detail": "200 Left house successfully; sharedBy 2"
+  },
+  {
+    "id": "D2",
+    "title": "Bill they pay, shared with others: asks, then passes to the next sharer",
+    "pass": true,
+    "detail": "ask: 409 \"Ben Member pays for a bill shared with others. It moves to the next person sharing it, who pays from now on: D2 internet → Ava. Past costs stay.\" · yes: 200; now paid by Ava"
+  },
+  {
+    "id": "D2b",
+    "title": "Same when they leave on their own",
+    "pass": true,
+    "detail": "ask: 409 \"You pay for a bill shared with others. It moves to the next person sharing it, who pays from now on: D2b internet → Ava. Past costs stay.\" · yes: 200"
+  },
+  {
+    "id": "D2c",
+    "title": "Their own bills aren't named and are deleted; shared ones move",
+    "pass": true,
+    "detail": "ask: \"Ben Member pays for a bill shared with others. It moves to the next person sharing it, who pays from now on: D2c netflix → Ava. Past costs stay.\" · gym deleted: true · netflix now paid by Ava: true"
+  },
+  {
+    "id": "D2f",
+    "title": "The first other person in the split takes it over",
+    "pass": true,
+    "detail": "paid by Cara"
+  },
+  {
+    "id": "D2g",
+    "title": "A bill they pay but don't share passes to the first sharer",
+    "pass": true,
+    "detail": "paid by Ava"
+  },
+  {
+    "id": "D2d",
+    "title": "Only their own bills: no question, removed, those bills deleted",
+    "pass": true,
+    "detail": "200 User removed successfully"
+  },
+  {
+    "id": "D2e",
+    "title": "Money owing still blocks, even after saying yes to bills",
+    "pass": true,
+    "detail": "500 Ben Member still has $10.00 to settle up in this house."
+  },
+  {
+    "id": "D3",
+    "title": "Blocked while a running bill is only theirs",
+    "pass": true,
+    "detail": "500 The bill D3 gym is only split with Ben Member. Change who it's split with first."
+  },
+  {
+    "id": "D4",
+    "title": "Paused bills are left alone",
+    "pass": true,
+    "detail": "200 User removed successfully"
+  },
+  {
+    "id": "D5",
+    "title": "A paused bill that still has them can be edited",
+    "pass": true,
+    "detail": "200 Billing updated successfully"
+  },
+  {
+    "id": "D7",
+    "title": "The bill run after removal splits without them",
+    "pass": true,
+    "detail": "new cost shared by 2"
+  },
+  {
+    "id": "H1",
+    "title": "Admin with other members: refused, make someone else admin first",
+    "pass": true,
+    "detail": "500 \"Make someone else the admin first. Then you can leave.\""
+  },
+  {
+    "id": "H2",
+    "title": "Alone, not confirmed yet: asks first (409), nothing deleted",
+    "pass": true,
+    "detail": "409 \"You're the only member of Solo House. Leaving deletes the house and everything in it: all its costs, bills and payments. Your incomes stay with you. This can't be undone.\""
+  },
+  {
+    "id": "H3",
+    "title": "Confirmed: house and its data deleted; account and incomes kept; other houses untouched",
+    "pass": true,
+    "detail": "200 · left: {\"costs\":0,\"billings\":0,\"balances\":0,\"settlements\":0,\"analytics\":0,\"useranalytics\":0} · income kept true · eve house null role user · invite gone true"
+  },
+  {
+    "id": "H4",
+    "title": "They can start a new house afterwards",
+    "pass": true,
+    "detail": "201 House added successfully"
+  },
+  {
+    "id": "H5",
+    "title": "A member (not admin) can't use it",
+    "pass": true,
+    "detail": "403 Forbidden"
+  },
+  {
+    "id": "P1",
+    "title": "Planner shows only your bills, at your share",
+    "pass": true,
+    "detail": "200 items: P1 netflix $15 · total $15"
+  },
+  {
+    "id": "P2",
+    "title": "After the payer leaves, you take the bill over: full amount in your planner",
+    "pass": true,
+    "detail": "items: P2 netflix $30"
+  },
+  {
+    "id": "E1",
+    "title": "Their app gets clean answers (no crashes, no house data)",
+    "pass": true,
+    "detail": "profile:200 costs:200 bills:200 balances:200 incomes:200"
+  },
+  {
+    "id": "E4",
+    "title": "They can still see their own income after leaving",
+    "pass": true,
+    "detail": "200 ; sees own income: true"
+  },
+  {
+    "id": "I1",
+    "title": "A new income has no house on it",
+    "pass": true,
+    "detail": "fields: _id, name, date, amountCents, source, incomeType, tags, files, notes, addedBy, updatedBy, createdAt, updatedAt, __v"
+  },
+  {
+    "id": "I2",
+    "title": "Income follows them to their next house (list and dashboard)",
+    "pass": true,
+    "detail": "list sees it: true · dashboard income: 500"
+  },
+  {
+    "id": "I3",
+    "title": "Someone with no house can add and see income",
+    "pass": true,
+    "detail": "201 Income added successfully"
+  },
+  {
+    "id": "I4",
+    "title": "A housemate can't see, open or delete your income",
+    "pass": true,
+    "detail": "list hides it · open 404 · delete 400"
+  },
+  {
+    "id": "I5",
+    "title": "Dashboard income stays right through add, edit and delete",
+    "pass": true,
+    "detail": "after add 200 · edit 250 · delete 0"
+  },
+  {
+    "id": "E5",
+    "title": "Rejoining brings their old costs back, balances unchanged",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "id": "E6",
+    "title": "In a new house they don't see the old house's costs",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "id": "F1",
+    "title": "Adding a cost with someone who just left is refused with a clear message",
+    "pass": true,
+    "detail": "500 \"Someone on this isn't in the house any more. Refresh and try again.\""
+  },
+  {
+    "id": "F1b",
+    "title": "Paying someone who left is refused",
+    "pass": true,
+    "detail": "500 \"That person isn't in the house any more. Refresh and try again.\""
+  }
+]
