@@ -15,7 +15,7 @@ type IdLike = Types.ObjectId | string;
 
 interface CostAddInput {
   userId: IdLike;       // paidBy user
-  houseId: IdLike;
+  houseId: IdLike | null; // null: a personal cost
   amountCents: number;
   category: string;
   date: Date | string | number;
@@ -24,8 +24,9 @@ interface CostAddInput {
 }
 
 interface CostEditInput {
-  houseId: IdLike;
+  houseId: IdLike | null;
   old: {
+    houseId?: IdLike | null; // when set, overrides houseId (a cost can move between a house and personal)
     userId: IdLike;
     amountCents: number;
     date: Date | string | number;
@@ -34,6 +35,7 @@ interface CostEditInput {
     source?: string;
   };
   next: {
+    houseId?: IdLike | null;
     userId: IdLike;
     amountCents: number;
     date: Date | string | number;
@@ -45,7 +47,7 @@ interface CostEditInput {
 
 interface CostDeleteInput {
   userId: IdLike;
-  houseId: IdLike;
+  houseId: IdLike | null;
   amountCents: number;
   date: Date | string | number;
   category: string;
@@ -101,6 +103,9 @@ export class UserCostAnalyticsService {
 
     const sameDay = this.sameDayKey(input.old.date, input.next.date);
     const sameUser = this.toId(input.old.userId).equals(this.toId(input.next.userId));
+    const oldHouse = input.old.houseId !== undefined ? input.old.houseId : input.houseId;
+    const nextHouse = input.next.houseId !== undefined ? input.next.houseId : input.houseId;
+    const sameHouse = String(oldHouse ?? null) === String(nextHouse ?? null);
 
     const oldCategory = input.old.category;
     const newCategory = input.next.category;
@@ -118,13 +123,13 @@ export class UserCostAnalyticsService {
     const sourceUnchanged = oldSource === newSource;
 
     // If same user + same day + same tags + same source -> just diff on that doc
-    if (sameUser && sameDay && tagsUnchanged && sourceUnchanged && categoryUnchanged) {
+    if (sameUser && sameHouse && sameDay && tagsUnchanged && sourceUnchanged && categoryUnchanged) {
       const diff = newAmt - oldAmt;
       if (diff === 0) return;
 
       await this.applyCostDelta({
         userId: input.next.userId,
-        houseId: input.houseId,
+        houseId: nextHouse,
         date: input.next.date,
         amountDelta: diff,
         countDelta: 0,
@@ -141,7 +146,7 @@ export class UserCostAnalyticsService {
     // 1) reverse old cost from oldUser+oldDay
     await this.applyCostDelta({
       userId: input.old.userId,
-      houseId: input.houseId,
+      houseId: oldHouse,
       date: input.old.date,
       amountDelta: -oldAmt,
       countDelta: -1,
@@ -154,7 +159,7 @@ export class UserCostAnalyticsService {
     // 2) add new cost for newUser+newDay
     await this.applyCostDelta({
       userId: input.next.userId,
-      houseId: input.houseId,
+      houseId: nextHouse,
       date: input.next.date,
       amountDelta: newAmt,
       countDelta: 1,
@@ -193,7 +198,7 @@ export class UserCostAnalyticsService {
 
   private async applyCostDelta(args: {
     userId: IdLike;
-    houseId: IdLike;
+    houseId: IdLike | null; // null: the person's own row
     date: Date | string | number;
     amountDelta: number; // cents
     countDelta: number;  // +/-1 or 0
@@ -204,7 +209,7 @@ export class UserCostAnalyticsService {
     upsert?: boolean;
   }) {
     const userId = this.toId(args.userId);
-    const houseId = this.toId(args.houseId);
+    const houseId = args.houseId ? this.toId(args.houseId) : null;
     const { dayKey, dayUtc } = this.dayParts(args.date);
 
     const inc: Record<string, number> = {

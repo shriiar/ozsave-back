@@ -160,7 +160,8 @@ const leave = (k, confirm = false) => call(U[k].token, 'PUT', `/user/leave-house
 const houseOf = async (k) => (await C.users.findOne({ _id: oid(U[k].id) })).house?.toString() ?? null;
 const membersOf = async (h = TH) => (await C.houses.findOne({ _id: oid(h) })).members.map(String);
 const has = (list, k) => list.includes(U[k].id);
-// Eve leaves Other House and starts "Solo House" with a cost, an income, a bill and a pending invite (to Cara)
+// Eve leaves Other House and starts "Solo House" with a personal cost (only hers, so no house), an income,
+// a bill and a pending invite (to Cara)
 async function soloHouse() {
     must(await leave('eve'), 'eve leaves');
     const relogin = await call(null, 'POST', '/auth/login', { email: PEOPLE.eve.email, password: PASSWORD });
@@ -459,7 +460,7 @@ const CASES = {
     async H2() {
         const solo = await soloHouse();
         const r = await call(U.eve.token, 'PUT', '/admin/leave-and-delete-house');
-        check('H2', 'Alone, not confirmed yet: asks first (409), nothing deleted', r.status === 409 && /only member/.test(r.message) && (await C.houses.findOne({ _id: solo })) && (await C.costs.countDocuments({ house: solo })) === 1, `${r.status} "${r.message}"`);
+        check('H2', 'Alone, not confirmed yet: asks first (409), nothing deleted', r.status === 409 && /only member/.test(r.message) && (await C.houses.findOne({ _id: solo })) && (await C.billings.countDocuments({ house: solo })) === 1, `${r.status} "${r.message}"`);
     },
     async H3() {
         const solo = await soloHouse();
@@ -468,13 +469,14 @@ const CASES = {
         const left = {};
         for (const c of ['costs', 'billings', 'balances', 'settlements', 'analytics', 'useranalytics']) left[c] = await db.collection(c).countDocuments({ house: solo });
         const incomeKept = !!(await C.incomes.findOne({ name: 'Solo pay' }));
+        const costKept = !!(await C.costs.findOne({ name: 'Solo groceries', house: null })); // personal: not the house's
         const eve = await C.users.findOne({ _id: oid(U.eve.id) });
         const cara = await C.users.findOne({ _id: oid(U.cara.id) });
         const ok = r.ok && !(await C.houses.findOne({ _id: solo })) && Object.values(left).every(n => n === 0)
             && eve.house === null && eve.role === 'user' && !cara.houseInvitations.map(String).includes(String(solo))
-            && (await C.costs.countDocuments({ house: oid(TH) })) === 1 && incomeKept;
-        check('H3', 'Confirmed: house and its data deleted; account and incomes kept; other houses untouched', ok,
-            `${r.status} · left: ${JSON.stringify(left)} · income kept ${incomeKept} · eve house ${eve.house} role ${eve.role} · invite gone ${!cara.houseInvitations.map(String).includes(String(solo))}`);
+            && (await C.costs.countDocuments({ house: oid(TH) })) === 1 && incomeKept && costKept;
+        check('H3', 'Confirmed: house and its data deleted; account, incomes and personal costs kept; other houses untouched', ok,
+            `${r.status} · left: ${JSON.stringify(left)} · income kept ${incomeKept} · personal cost kept ${costKept} · eve house ${eve.house} role ${eve.role} · invite gone ${!cara.houseInvitations.map(String).includes(String(solo))}`);
     },
     async H4() {
         await soloHouse();
@@ -609,6 +611,141 @@ const CASES = {
         must(await remove('ava', 'ben'), 'remove');
         const r = await call(U.cara.token, 'POST', '/settlement/add', { amount: 5, payTo: U.ben.id });
         check('F1b', 'Paying someone who left is refused', !r.ok, `${r.status} "${r.message}"`);
+    },
+
+    // ---- S. personal costs: a cost only you are on has no house and follows you ----
+    async S1() {
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const add = await call(U.ben.token, 'POST', '/cost/add', { categorized: false, costs: [{ name: 'S1 lunch', amount: 12, category: 'eating_out', date: today() }] });
+        const c = await C.costs.findOne({ name: 'S1 lunch' });
+        const list = await call(U.ben.token, 'GET', '/cost/costs?limit=10');
+        const dash = await call(U.ben.token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`);
+        const ok = add.ok && c && c.house === null && c.paidBy.toString() === U.ben.id && c.sharedBy.map(String).join() === U.ben.id
+            && JSON.stringify(list.data ?? '').includes('S1 lunch') && dash.data?.summary?.cost === 12;
+        check('S1', 'No house: adding a cost works, it is yours (paid by and shared by you), listed and on the dashboard', ok,
+            `${add.status} ${add.message} · house ${c?.house} · list ${list.status} · dashboard cost ${dash.data?.summary?.cost}`);
+    },
+    async S2() {
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const r = await call(U.ben.token, 'POST', '/cost/add', { categorized: false, costs: [{ name: 'S2 lunch', amount: 12, category: 'eating_out', paidBy: U.ben.id, sharedBy: [U.ben.id, U.ava.id], date: today() }] });
+        check('S2', 'No house: sharing a cost is refused with a clear message', !r.ok && /join a house/i.test(r.message) && !(await C.costs.findOne({ name: 'S2 lunch' })), `${r.status} "${r.message}"`);
+    },
+    async S3() {
+        const id = await addCost('ava', 'S3 shoes', 80, 'ava', ['ava']);
+        const c = await C.costs.findOne({ _id: oid(id) });
+        const list = await call(U.ben.token, 'GET', '/cost/costs?limit=50');
+        const one = await call(U.ben.token, 'GET', `/cost/cost/${id}`);
+        const edit = await editCost('ben', id, { name: 'S3 hacked' });
+        const del = await call(U.ben.token, 'DELETE', `/cost/delete/${id}`);
+        const mine = await call(U.ava.token, 'GET', `/cost/cost/${id}`);
+        const ok = c.house === null && (await C.balances.countDocuments({})) === 0 && !JSON.stringify(list.data ?? '').includes('S3') && !one.ok && !edit.ok && !del.ok
+            && (await C.costs.findOne({ _id: oid(id), name: 'S3 shoes' })) && mine.ok;
+        check('S3', "In a house, a cost only for yourself is personal: no balance, housemates can't see, open, edit or delete it", ok,
+            `house ${c.house} · open ${one.status} · edit ${edit.status} · delete ${del.status} · owner opens ${mine.status}`);
+    },
+    async S4() {
+        await addCost('ben', 'S4 haircut', 30, 'ben', ['ben']);
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const alone = await call(U.ben.token, 'GET', '/cost/costs?limit=10');
+        must(await call(U.dan.token, 'PUT', `/admin/invitation/${U.ben.id}`), 'dan invites ben');
+        must(await call(U.ben.token, 'PUT', `/user/accept-invitation/${OH}`), 'ben joins other house');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const there = await call(U.ben.token, 'GET', '/cost/costs?limit=10');
+        const dash = await call(U.ben.token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`);
+        const ok = JSON.stringify(alone.data ?? '').includes('S4 haircut') && JSON.stringify(there.data ?? '').includes('S4 haircut') && dash.data?.summary?.cost === 30;
+        check('S4', 'A personal cost follows you: seen with no house and in the next house (list and dashboard)', ok, `alone ${alone.status} · next house ${there.status} · dashboard cost ${dash.data?.summary?.cost}`);
+    },
+    async S5() {
+        const id = await addCost('ava', 'S5 dinner', 40, 'ava', ['ava']);
+        const share = await editCost('ava', id, { sharedBy: [U.ava.id, U.cara.id] });
+        const shared = await C.costs.findOne({ _id: oid(id) });
+        const owedShared = await owes('cara', 'ava');
+        const caraSees = JSON.stringify((await call(U.cara.token, 'GET', '/cost/costs?limit=10')).data ?? '').includes('S5 dinner');
+        const back = await editCost('ava', id, { sharedBy: [U.ava.id] });
+        const solo = await C.costs.findOne({ _id: oid(id) });
+        const ok = share.ok && String(shared.house) === TH && owedShared === 2000 && caraSees && back.ok && solo.house === null && (await owes('cara', 'ava')) === 0;
+        check('S5', 'Sharing a personal cost makes it a house cost (with a balance); back to just you makes it personal again', ok,
+            `share ${share.status} ${share.message} · house ${shared.house} · cara owes ${owedShared}c · cara sees ${caraSees} · back ${back.status} ${back.message} · house ${solo.house} · cara owes ${await owes('cara', 'ava')}c`);
+    },
+    async S6() {
+        // the dashboard spending stays right as a cost moves between personal and the house
+        const dashOf = async () => (await call(U.ava.token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`)).data?.summary?.cost;
+        const id = await addCost('ava', 'S6 rent', 50, 'ava', ['ava']);
+        const a = await dashOf();
+        must(await editCost('ava', id, { sharedBy: [U.ava.id, U.ben.id], amount: 60 }), 'share it');
+        const b = await dashOf();
+        must(await editCost('ava', id, { sharedBy: [U.ava.id], amount: 70 }), 'just ava again');
+        const c = await dashOf();
+        must(await call(U.ava.token, 'DELETE', `/cost/delete/${id}`), 'delete');
+        const d = await dashOf();
+        const rows = await db.collection('useranalytics').find({ user: oid(U.ava.id) }).toArray();
+        const leftover = rows.reduce((s, r) => s + (r?.totals?.cost?.amountCents ?? 0), 0);
+        check('S6', 'Dashboard spending stays right through add, share, unshare and delete', a === 50 && b === 60 && c === 70 && d === 0 && leftover === 0,
+            `after add ${a} · share ${b} · unshare ${c} · delete ${d} · leftover ${leftover}c`);
+    },
+    async S7() {
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        must(await call(U.ben.token, 'POST', '/cost/add', { categorized: false, costs: [{ name: 'S7 bus', amount: 5, category: 'transport', date: today() }] }), 'add');
+        const id = (await C.costs.findOne({ name: 'S7 bus' }))._id.toString();
+        const one = await call(U.ben.token, 'GET', `/cost/cost/${id}`);
+        const edit = await call(U.ben.token, 'PUT', `/cost/edit/${id}`, { name: 'S7 train', amount: 7 });
+        const shareTry = await call(U.ben.token, 'PUT', `/cost/edit/${id}`, { sharedBy: [U.ben.id, U.ava.id] });
+        const after = await C.costs.findOne({ _id: oid(id) });
+        const del = await call(U.ben.token, 'DELETE', `/cost/delete/${id}`);
+        const ok = one.ok && edit.ok && after.name === 'S7 train' && after.amountCents === 700 && !shareTry.ok && /join a house/i.test(shareTry.message)
+            && after.sharedBy.length === 1 && del.ok && !(await C.costs.findOne({ _id: oid(id) }));
+        check('S7', 'No house: open, edit and delete your cost; sharing it is refused', ok, `open ${one.status} · edit ${edit.status} ${edit.message} · share ${shareTry.status} "${shareTry.message}" · delete ${del.status}`);
+    },
+    async S8() {
+        // leaving a house with a personal cost isn't blocked and the cost stays; the house costs stay with the house
+        await addCost('ben', 'S8 gym bag', 25, 'ben', ['ben']);
+        const r = await leave('ben');
+        const c = await C.costs.findOne({ name: 'S8 gym bag' });
+        check('S8', "Leaving isn't blocked by a personal cost, and it stays theirs", r.ok && c && c.house === null && c.paidBy.toString() === U.ben.id, `${r.status} ${r.message}`);
+    },
+    async S10() {
+        // the real bill job: a bill only for its payer makes a personal cost, a shared bill a house cost
+        const solo = await addBill('ben', 'S10 gym', 'ben', ['ben'], { startDate: new Date().toISOString() });
+        const shared = await addBill('ava', 'S10 wifi', 'ava', ['ava', 'ben'], { startDate: new Date().toISOString() });
+        await C.costs.deleteMany({ name: { $in: ['S10 gym', 'S10 wifi'] } });
+        await C.billings.updateMany({ _id: { $in: [oid(solo), oid(shared)] } }, { $set: { nextRunAt: new Date(), lastRunAt: null } });
+        const out = runBillJob();
+        const gym = await C.costs.findOne({ name: 'S10 gym' });
+        const wifi = await C.costs.findOne({ name: 'S10 wifi' });
+        const dash = await call(U.ben.token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`);
+        check('S10', 'Bill job: a bill only for its payer makes a personal cost, a shared one a house cost', gym && gym.house === null && wifi && String(wifi.house) === TH && dash.data?.summary?.cost === 30,
+            gym && wifi ? `gym house ${gym.house} · wifi house ${wifi.house} · ben dashboard cost ${dash.data?.summary?.cost}` : `missing cost (${out.slice(-160)})`);
+    },
+    async S9() {
+        // the move script on old data: a cost only for its payer, filed under the house, counted on the house row
+        const id = await addCost('ava', 'S9 old solo', 33, 'ava', ['ava']);
+        await addCost('ava', 'S9 shared', 20, 'ava', ['ava', 'ben']);
+        const dayKey = new Date().toISOString().slice(0, 10);
+        const ua = db.collection('useranalytics');
+        // turn it back into an old-style house cost
+        await C.costs.updateOne({ _id: oid(id) }, { $set: { house: oid(TH) } });
+        await ua.updateOne({ user: oid(U.ava.id), house: null, dayKey }, { $inc: { 'totals.cost.amountCents': -3300, 'totals.cost.count': -1, 'costByCategory.groceries': -3300 } });
+        await ua.updateOne({ user: oid(U.ava.id), house: oid(TH), dayKey }, { $inc: { 'totals.cost.amountCents': 3300, 'totals.cost.count': 1, 'costByCategory.groceries': 3300 } });
+        const dashOf = async () => (await call(U.ava.token, 'GET', `/dashboard/period?range=7d&anchor=${dayKey}`)).data?.summary?.cost;
+        const before = await dashOf();
+        const run = () => execFileSync('npx', ['ts-node', '-r', 'tsconfig-paths/register', 'src/scripts/move-solo-costs-to-person.ts'],
+            { cwd: ROOT, env: { ...process.env, NODE_ENV: 'stg', DATABASE_NAME: DB_NAME }, encoding: 'utf8', timeout: 120000 });
+        const out1 = run();
+        const out2 = run();
+        const after = await dashOf();
+        const moved = await C.costs.findOne({ _id: oid(id) });
+        const sharedStill = await C.costs.findOne({ name: 'S9 shared' });
+        const houseRow = await ua.findOne({ user: oid(U.ava.id), house: oid(TH), dayKey });
+        const ownRow = await ua.findOne({ user: oid(U.ava.id), house: null, dayKey });
+        const ok = before === 53 && after === 53 && moved.house === null && String(sharedStill.house) === TH
+            && houseRow?.totals?.cost?.amountCents === 2000 && ownRow?.totals?.cost?.amountCents === 3300 && ownRow?.costByCategory?.groceries === 3300
+            && /Moved 1 cost/.test(out1) && /Found 0/.test(out2);
+        check('S9', 'Move script: old solo costs become personal, dashboard unchanged, shared ones stay, safe to re-run', ok,
+            `dashboard ${before} -> ${after} · house row ${houseRow?.totals?.cost?.amountCents}c · own row ${ownRow?.totals?.cost?.amountCents}c · run1 "${out1.trim().split('\n').pop()}" · run2 "${out2.trim().split('\n').slice(-1)}"`);
     },
 };
 

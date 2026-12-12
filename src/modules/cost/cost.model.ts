@@ -55,8 +55,10 @@ export class Cost {
     @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
     updatedBy: Types.ObjectId;
 
-    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'House', required: true })
-    house: Types.ObjectId;
+    // Only a cost shared with someone else belongs to a house. A cost that's only yours (you paid, only you
+    // share it) is personal: house is null and it follows you between houses, like income.
+    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'House', required: false, default: null })
+    house: Types.ObjectId | null;
 
     createdAt: Date;
     updatedAt: Date;
@@ -90,3 +92,5 @@ CostSchema.set('toObject', { virtuals: true });
 CostSchema.index({ house: 1, date: -1 });
 CostSchema.index({ house: 1, paidBy: 1, date: -1 });
 CostSchema.index({ house: 1, sharedBy: 1, date: -1 });
+// personal costs (house: null) are looked up by their owner
+CostSchema.index({ paidBy: 1, date: -1 });

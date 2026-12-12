@@ -32,6 +32,25 @@ const PAYER_NAME_STAGES: any[] = [
     { $unset: '_payer' },
 ];
 
+// A cost with only one person on it (they paid and only they share it) is personal: it has no house and
+// follows that person between houses. Only a cost shared with someone else belongs to a house.
+const isPersonal = (paidBy: Types.ObjectId, sharedBy: Types.ObjectId[]) =>
+    sharedBy.length === 1 && sharedBy[0].equals(paidBy);
+
+// The houses a user's costs can be in: their house, plus null for their personal costs
+const costHouses = (user: IUser) => (user.house ? [new Types.ObjectId(user.house), null] : [null]);
+
+// A single cost the user may open, edit or delete: any cost of their house, or one of their own personal costs
+const costScope = (costId: string, user: IUser) => ({
+    _id: new Types.ObjectId(costId),
+    $or: [
+        ...(user.house ? [{ house: new Types.ObjectId(user.house) }] : []),
+        { house: null, paidBy: new Types.ObjectId(user._id) },
+    ],
+});
+
+const NEED_HOUSE = 'Join a house to share costs with others.';
+
 @Injectable()
 export class CostService {
 
@@ -87,7 +106,7 @@ export class CostService {
         const matchStage = {
             $match: {
                 ...(searchCond.length && { $and: searchCond }),
-                house: new Types.ObjectId(user.house),
+                house: { $in: costHouses(user) },
             }
         };
 
@@ -273,7 +292,7 @@ export class CostService {
         const pipeline: any[] = [
           {
             $match: {
-              house: new Types.ObjectId(user.house),
+              house: { $in: costHouses(user) },
               ...(searchCond.length ? { $and: searchCond } : {}),
             },
           },
@@ -355,10 +374,7 @@ export class CostService {
 
     async getSingleCost(costId: string, user: IUser) {
 
-        const cost = await this.costModel.findOne({
-            _id: new Types.ObjectId(costId),
-            house: new Types.ObjectId(user.house)
-        })
+        const cost = await this.costModel.findOne(costScope(costId, user))
             .populate('paidBy', 'name email')
             .populate('addedBy', 'name email')
             .populate('updatedBy', 'name email')
@@ -387,22 +403,27 @@ export class CostService {
         try {
             session.startTransaction();
 
+            const me = new Types.ObjectId(user._id);
             for (const cost of body.costs) {
-                const [res] = await this.houseModel.aggregate([
-                    {
-                        $match: {
-                            _id: new Types.ObjectId(user.house),
-                            members: {
-                                $all: [
-                                    new Types.ObjectId(user._id),
-                                    new Types.ObjectId(cost.paidBy),
-                                    ...cost.sharedBy.map(id => new Types.ObjectId(id)),
-                                ],
+                // Left out = only you
+                const paidBy = cost.paidBy ? new Types.ObjectId(cost.paidBy) : me;
+                const sharedBy = cost.sharedBy?.length ? cost.sharedBy.map(id => new Types.ObjectId(id)) : [paidBy];
+                const personal = isPersonal(paidBy, sharedBy);
+
+                if (!user.house) {
+                    // No house: every cost is your own
+                    if (!personal || !paidBy.equals(me)) throw new Error(NEED_HOUSE);
+                } else {
+                    const [res] = await this.houseModel.aggregate([
+                        {
+                            $match: {
+                                _id: new Types.ObjectId(user.house),
+                                members: { $all: [me, paidBy, ...sharedBy] },
                             },
                         },
-                    },
-                ]).session(session);
-                if (!res) throw new Error("Someone on this isn't in the house any more. Refresh and try again.");
+                    ]).session(session);
+                    if (!res) throw new Error("Someone on this isn't in the house any more. Refresh and try again.");
+                }
 
                 // dollars -> cents
                 const amountCents = toCents(cost.amount);
@@ -411,34 +432,36 @@ export class CostService {
                     _id: new Types.ObjectId(),
                     name: cost.name,
                     date: cost.date || new Date(),
-                    paidBy: new Types.ObjectId(cost.paidBy),
+                    paidBy,
                     category: cost.category,
-                    addedBy: new Types.ObjectId(user._id),
-                    updatedBy: new Types.ObjectId(user._id),
-                    sharedBy: cost.sharedBy.map(id => new Types.ObjectId(id)),
+                    addedBy: me,
+                    updatedBy: me,
+                    sharedBy,
                     amountCents: amountCents,
-                    house: new Types.ObjectId(user.house),
+                    house: personal ? null : new Types.ObjectId(user.house),
                     files: cost.files || [],
                     notes: cost.notes || null,
                 });
                 await newCost.save({ session });
 
-                // update pairwise balances with cents
-                await this.balanceService.applyForAdd(
-                    {
-                        house: newCost.house,
-                        paidBy: newCost.paidBy,
-                        sharedBy: newCost.sharedBy as any,
-                        amountCents: amountCents,
-                    },
-                    session
-                );
+                // update pairwise balances with cents (a personal cost has nobody to owe)
+                if (newCost.house) {
+                    await this.balanceService.applyForAdd(
+                        {
+                            house: newCost.house,
+                            paidBy: newCost.paidBy,
+                            sharedBy: newCost.sharedBy as any,
+                            amountCents: amountCents,
+                        },
+                        session
+                    );
+                }
 
                 // analytics
                 await this.userCostAnalyticsService.onCostAdd(
                     {
                         userId: newCost.paidBy,       // analytics tied to payer
-                        houseId: newCost.house,
+                        houseId: newCost.house,       // null: the person's own row
                         amountCents,
                         category: newCost.category,
                         date: newCost.date,
@@ -451,7 +474,7 @@ export class CostService {
             }
 
             // optional: compact once per request
-            await this.balanceService.compactHouseBalances(user.house, session);
+            if (user.house) await this.balanceService.compactHouseBalances(user.house, session);
 
             await session.commitTransaction();
         } catch (error) {
@@ -467,10 +490,7 @@ export class CostService {
         try {
             session.startTransaction();
 
-            const cost = await this.costModel.findOne({
-                _id: new Types.ObjectId(costId),
-                house: new Types.ObjectId(user.house),
-            }).session(session);
+            const cost = await this.costModel.findOne(costScope(costId, user)).session(session);
             if (!cost) throw new Error('Invalid request');
 
             const targetPaidBy = body.paidBy
@@ -489,13 +509,18 @@ export class CostService {
             // Someone on this cost has left (they were settled up to leave). Changing who paid, the split or the
             // amount would hand them a new balance nobody can settle, so only the name, category, date and
             // notes can change from now on.
-            const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
-            const gone = await formerMembers(
-                this.connection,
-                (houseDoc?.members ?? []) as Types.ObjectId[],
-                [cost.paidBy as Types.ObjectId, ...(cost.sharedBy as Types.ObjectId[])],
-                session,
-            );
+            // (A personal cost has only its owner on it, so nobody on it can have left.)
+            const houseDoc = cost.house
+                ? await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean()
+                : null;
+            const gone = cost.house
+                ? await formerMembers(
+                    this.connection,
+                    (houseDoc?.members ?? []) as Types.ObjectId[],
+                    [cost.paidBy as Types.ObjectId, ...(cost.sharedBy as Types.ObjectId[])],
+                    session,
+                )
+                : [];
             if (gone.length) {
                 const sameSet = (a: Types.ObjectId[], b: Types.ObjectId[]) =>
                     a.length === b.length && a.map(String).sort().join() === b.map(String).sort().join();
@@ -510,23 +535,30 @@ export class CostService {
                 }
             }
 
-            const [res] = await this.houseModel.aggregate([
-                {
-                    $match: {
-                        _id: new Types.ObjectId(user.house),
-                        members: {
-                            $all: [
-                                new Types.ObjectId(user._id),
-                                ...newcomers,
-                            ],
+            // Sharing it with someone else makes it a house cost; down to one person makes it personal
+            const nextPersonal = isPersonal(targetPaidBy, targetSharedBy);
+            if (!user.house) {
+                if (!nextPersonal || !targetPaidBy.equals(new Types.ObjectId(user._id))) throw new Error(NEED_HOUSE);
+            } else {
+                const [res] = await this.houseModel.aggregate([
+                    {
+                        $match: {
+                            _id: new Types.ObjectId(user.house),
+                            members: {
+                                $all: [
+                                    new Types.ObjectId(user._id),
+                                    ...newcomers,
+                                ],
+                            },
                         },
                     },
-                },
-            ]).session(session);
-            if (!res) throw new Error("Someone on this isn't in the house any more. Refresh and try again.");
+                ]).session(session);
+                if (!res) throw new Error("Someone on this isn't in the house any more. Refresh and try again.");
+            }
+            const nextHouse = nextPersonal ? null : new Types.ObjectId(user.house);
 
             const oldSnap = {
-                house: new Types.ObjectId(cost.house as any),
+                house: cost.house ? new Types.ObjectId(cost.house as any) : null,
                 paidBy: new Types.ObjectId(cost.paidBy as any),
                 sharedBy: (cost.sharedBy as Types.ObjectId[]).map(x => new Types.ObjectId(x)),
                 amountCents: cost.amountCents,
@@ -554,13 +586,14 @@ export class CostService {
             }
 
             Object.assign(cost, updateDto, {
+                house: nextHouse,
                 updatedBy: new Types.ObjectId(user._id),
                 updatedAt: new Date(),
             });
             await cost.save({ session });
 
             const newSnap = {
-                house: new Types.ObjectId(cost.house as any),
+                house: cost.house ? new Types.ObjectId(cost.house as any) : null,
                 paidBy: new Types.ObjectId(cost.paidBy as any),
                 sharedBy: (cost.sharedBy as Types.ObjectId[]).map(x => new Types.ObjectId(x)),
                 amountCents: cost.amountCents,
@@ -569,14 +602,16 @@ export class CostService {
             };
 
             // balances
+            // (a personal side has nobody to owe, so it adds or removes nothing)
             await this.balanceService.applyForEdit(oldSnap, newSnap, session);
-            await this.balanceService.compactHouseBalances(user.house, session);
+            if (user.house) await this.balanceService.compactHouseBalances(user.house, session);
 
             // ---------- USER COST ANALYTICS ----------
             await this.userCostAnalyticsService.onCostEdit(
                 {
                     houseId: oldSnap.house,
                     old: {
+                        houseId: oldSnap.house,
                         userId: oldSnap.paidBy,
                         amountCents: oldSnap.amountCents,
                         date: oldSnap.date,
@@ -585,6 +620,7 @@ export class CostService {
                         source: undefined, // plug category when you add it
                     },
                     next: {
+                        houseId: newSnap.house,
                         userId: newSnap.paidBy,
                         amountCents: newSnap.amountCents,
                         date: newSnap.date,
@@ -613,20 +649,21 @@ export class CostService {
             session.startTransaction();
 
             // get the doc first so we can reverse its effect
-            const existing = await this.costModel.findOne({
-                _id: new Types.ObjectId(costId),
-                house: new Types.ObjectId(user.house),
-            }).session(session);
+            const existing = await this.costModel.findOne(costScope(costId, user)).session(session);
             if (!existing) throw new Error('Invalid request');
 
-            // deleting would give someone who left a balance nobody can settle
-            const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
-            const gone = await formerMembers(
-                this.connection,
-                (houseDoc?.members ?? []) as Types.ObjectId[],
-                [existing.paidBy as Types.ObjectId, ...(existing.sharedBy as Types.ObjectId[])],
-                session,
-            );
+            // deleting would give someone who left a balance nobody can settle (not possible for a personal cost)
+            const houseDoc = existing.house
+                ? await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean()
+                : null;
+            const gone = existing.house
+                ? await formerMembers(
+                    this.connection,
+                    (houseDoc?.members ?? []) as Types.ObjectId[],
+                    [existing.paidBy as Types.ObjectId, ...(existing.sharedBy as Types.ObjectId[])],
+                    session,
+                )
+                : [];
             if (gone.length) {
                 throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this cost can't be deleted any more.`);
             }
@@ -634,18 +671,20 @@ export class CostService {
             const deleted = await this.costModel.findOneAndDelete({ _id: existing._id }).session(session);
             if (!deleted) throw new Error('Invalid request');
 
-            await this.balanceService.applyForRemove(
-                {
-                    house: deleted.house,
-                    paidBy: deleted.paidBy,
-                    sharedBy: deleted.sharedBy as any,
-                    amountCents: deleted.amountCents,
-                },
-                session
-            );
+            if (deleted.house) {
+                await this.balanceService.applyForRemove(
+                    {
+                        house: deleted.house,
+                        paidBy: deleted.paidBy,
+                        sharedBy: deleted.sharedBy as any,
+                        amountCents: deleted.amountCents,
+                    },
+                    session
+                );
 
-            // compact after delete
-            await this.balanceService.compactHouseBalances(user.house, session);
+                // compact after delete
+                await this.balanceService.compactHouseBalances(user.house, session);
+            }
 
             // analytics
             await this.userCostAnalyticsService.onCostDelete(

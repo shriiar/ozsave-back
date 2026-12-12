@@ -63,19 +63,22 @@ class CostItemDto {
     })
     category: CostCategory;
 
-    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04' })
+    // Leave out paidBy and sharedBy for a cost that's only yours (you paid, only you share it)
+    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04', required: false, description: 'Defaults to you' })
+    @IsOptional()
     @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
-    @IsNotEmpty({ message: 'PaidBy is required' })
-    paidBy: string;
+    paidBy?: string;
 
     @ApiProperty({
         example: ['67f8f074d8a2b96fbcf69c04', '684e997c12adca8d67558b6a'],
-        description: 'Users sharing this item',
+        description: 'Users sharing this item. Defaults to just you',
+        required: false,
     })
+    @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
     @ArrayMinSize(1, { message: 'At least one user must be included in sharedBy' })
     @IsMongoId({ each: true, message: 'Each ID in sharedBy must be a valid Mongo ID' })
-    sharedBy: string[];
+    sharedBy?: string[];
 
     @ApiProperty({ example: '2023-10-01T00:00:00.000Z', required: false })
     @IsOptional()
@@ -159,7 +162,8 @@ export class EditCostDto {
     })
     category: CostCategory;
 
-    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04' })
+    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04', required: false })
+    @IsOptional()
     @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
     paidBy: string | Types.ObjectId;
 
@@ -168,6 +172,7 @@ export class EditCostDto {
         description: 'Users sharing this item',
         required: false,
     })
+    @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
     @ArrayMinSize(1, { message: 'At least one user must be included in sharedBy' })
     @IsMongoId({ each: true, message: 'Each ID in sharedBy must be a valid Mongo ID' })

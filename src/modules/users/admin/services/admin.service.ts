@@ -437,7 +437,7 @@ export class AdminService {
         if (!confirm) {
             throw new ConflictException(
                 `You're the only member of ${house.name}. Leaving deletes the house and everything in it: ` +
-                `all its costs, bills and payments. Your incomes stay with you. This can't be undone.`,
+                `all its shared costs, bills and payments. Your incomes and your own costs stay with you. This can't be undone.`,
             );
         }
 

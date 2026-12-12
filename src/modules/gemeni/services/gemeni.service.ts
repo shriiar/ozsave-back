@@ -99,7 +99,7 @@ export type FinancialInsightsInput = {
 
 type GenerateSummaryFromDataInput = {
     userId: string;
-    houseId: string;
+    houseId: string | null; // null: not in a house
     asOfDate?: Date;
 };
 
@@ -147,7 +147,7 @@ export class GemeniService {
         const startedAt = Date.now();
         const now = input.asOfDate ?? new Date();
         const userObjectId = this.toObjectId(input.userId, "userId");
-        const houseObjectId = this.toObjectId(input.houseId, "houseId");
+        const houseObjectId = input.houseId ? this.toObjectId(input.houseId, "houseId") : null;
 
         const user = await this.userModel.findById(userObjectId).lean();
 
@@ -237,7 +237,7 @@ export class GemeniService {
 
     private async buildFinancialInsightsInput(params: {
         userId: Types.ObjectId;
-        houseId: Types.ObjectId;
+        houseId: Types.ObjectId | null;
         asOfDate: Date;
     }): Promise<FinancialInsightsInput> {
         const currentWeeklyRange = this.getCurrentWeekRange(params.asOfDate);
@@ -374,7 +374,7 @@ export class GemeniService {
 
     private async getHistoricalWeekSnapshot(
         userId: Types.ObjectId,
-        houseId: Types.ObjectId,
+        houseId: Types.ObjectId | null,
         start: Date,
         end: Date,
         periodKey: string,
@@ -396,7 +396,7 @@ export class GemeniService {
     
     private async getHistoricalFortnightSnapshot(
         userId: Types.ObjectId,
-        houseId: Types.ObjectId,
+        houseId: Types.ObjectId | null,
         start: Date,
         end: Date,
         periodKey: string,
@@ -460,7 +460,7 @@ export class GemeniService {
 
     private async getActualPeriodData(
         userId: Types.ObjectId,
-        houseId: Types.ObjectId,
+        houseId: Types.ObjectId | null,
         start: Date,
         end: Date,
     ): Promise<AggregatedPeriodData> {
@@ -478,7 +478,7 @@ export class GemeniService {
 
     private async getHistoricalMonthSnapshot(
         userId: Types.ObjectId,
-        houseId: Types.ObjectId,
+        houseId: Types.ObjectId | null,
         start: Date,
         end: Date,
         monthKey: string,
@@ -537,7 +537,7 @@ export class GemeniService {
 
     private async getVariabilityFromHistory(
         userId: Types.ObjectId,
-        houseId: Types.ObjectId,
+        houseId: Types.ObjectId | null,
         start: Date,
         end: Date,
     ): Promise<{ incomeVariability: "low" | "medium" | "high"; costVariability: "low" | "medium" | "high" }> {
@@ -565,7 +565,7 @@ export class GemeniService {
 
     private async getUpcomingBillingCents(
         userId: Types.ObjectId,
-        houseId: Types.ObjectId,
+        houseId: Types.ObjectId | null,
         start: Date,
         end: Date,
     ): Promise<number> {

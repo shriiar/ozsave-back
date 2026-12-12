@@ -114,7 +114,7 @@ export class CostController {
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
     @ApiBody({ type: EditCostDto })
-    @ResponseMessage("House cost updated successfully")
+    @ResponseMessage("Cost updated successfully")
     async editHouseCost(
         @Param('costId', ValidateMongoId) costId: string,
         @Body() body: EditCostDto,

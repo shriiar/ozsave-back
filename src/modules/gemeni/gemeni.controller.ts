@@ -28,7 +28,7 @@ export class GemeniController {
     ) {
         return await this.gemeniService.generateSummaryFromData({
             userId: String(user._id),
-            houseId: String(user.house),
+            houseId: user.house ? String(user.house) : null,
         });
     }
 }

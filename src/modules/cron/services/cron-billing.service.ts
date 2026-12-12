@@ -93,7 +93,11 @@ export class CronBillingService {
                 sharedBy: billing.sharedBy,
                 amountCents: billing.amountCents,
                 category: billing.category,
-                house: billing.house,
+                // a bill only for the person who pays it makes a personal cost (no house), like any other cost
+                house:
+                    billing.sharedBy.length === 1 && new Types.ObjectId(billing.sharedBy[0] as any).equals(billing.paidBy as any)
+                        ? null
+                        : billing.house,
                 files: billing.files,
                 notes: billing.notes,
             });

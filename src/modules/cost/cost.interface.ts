@@ -19,7 +19,7 @@ export interface ICost {
     notes?: string | null;
     addedBy: Types.ObjectId;
     updatedBy: Types.ObjectId;
-    house: Types.ObjectId;
+    house: Types.ObjectId | null;
     createdAt?: Date;
     updatedAt?: Date;
 }
