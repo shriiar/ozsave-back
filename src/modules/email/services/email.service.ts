@@ -24,13 +24,13 @@ export class EmailService {
     }
 
     async sendEmail(body: IEmail) {
-        const { toEmail, toName, subject, htmlContent, templateId, params } = body;
+        const { toEmail, toName, subject, htmlContent, textContent, templateId, params } = body;
 
         if (!toEmail) throw new Error('toEmail is required');
 
         // example.com is reserved and can never receive mail (test accounts use it): log instead of sending
         if (/@example\.com$/i.test(toEmail)) {
-            console.log(`[email not sent: example.com] to=${toEmail} subject=${subject} body=${(htmlContent || '').replace(/\s+/g, ' ')}`);
+            console.log(`[email not sent: example.com] to=${toEmail} subject=${subject} body=${(textContent || htmlContent || '').replace(/\s+/g, ' ')}`);
             return { skipped: true };
         }
 
@@ -58,6 +58,7 @@ export class EmailService {
             sendSmtpEmail.subject = subject || 'Test email';
             sendSmtpEmail.htmlContent =
               htmlContent || `<h1>Hello ${toName || ''}</h1><p>Test email.</p>`;
+            if (textContent) sendSmtpEmail.textContent = textContent;
           }
 
         try {

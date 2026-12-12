@@ -15,6 +15,7 @@ import { EmailService } from 'src/modules/email/services/email.service';
 import { hashPassword } from 'src/utils/bcrypt.utils';
 import { PasswordReset } from '../password-reset.model';
 import { Verification } from '../verification.model';
+import { codeEmail } from 'src/modules/email/templates/code-email';
 
 const hash = (v: string) => crypto.createHash('sha256').update(v).digest('hex');
 
@@ -61,14 +62,13 @@ export class PasswordResetService {
         );
 
         try {
+            const mail = codeEmail('reset', { name: user.name, code, minutes: RESET_CODE_TTL_MS / 60000 });
             await this.emailService.sendEmail({
                 toEmail: user.email,
                 toName: user.name,
-                subject: 'Your OzSave password reset code',
-                htmlContent: `<h1>OzSave</h1>
-                  <p>Hello ${user.name}, someone asked to reset your OzSave password.</p>
-                  <p>Your code is: <b>${code}</b></p>
-                  <p>It works for 10 minutes. If this wasn't you, ignore this email and your password stays the same.</p>`,
+                subject: mail.subject,
+                htmlContent: mail.html,
+                textContent: mail.text,
             });
         } catch (err) {
             console.error('Password reset email failed:', err);

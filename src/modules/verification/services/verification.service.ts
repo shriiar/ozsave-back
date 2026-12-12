@@ -8,9 +8,10 @@ import * as crypto from "crypto";
 import { AuthService } from 'src/modules/auth/services/auth.service';
 import { EmailService } from 'src/modules/email/services/email.service';
 import envConfig from 'src/common/config/envConfig';
+import { codeEmail } from 'src/modules/email/templates/code-email';
 
 const hash = (v: string) => crypto.createHash("sha256").update(v).digest("hex");
-const CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 @Injectable()
 export class VerificationService {
@@ -68,13 +69,13 @@ export class VerificationService {
     
         // after commit → send email safely
         try {
+            const mail = codeEmail('signup', { name: user.name, code, minutes: CODE_TTL_MS / 60000 });
             await this.emailService.sendEmail({
                 toEmail: user.email,
                 toName: user.name,
-                subject: 'Your new OzSave verification code',
-                htmlContent: `<h1>OZSave</h1>
-				  <p>Hello ${user.name}, keep this code confidential.</p>
-				  <p>Your verification code is: <b>${code}</b></p>`,
+                subject: mail.subject,
+                htmlContent: mail.html,
+                textContent: mail.text,
                 // templateId: envConfig().BREVO_VERIFICATION_TEMPLATE_ID as number,
                 params: { code, name: user.name },
             });

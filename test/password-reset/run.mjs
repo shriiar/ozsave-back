@@ -45,7 +45,7 @@ async function call(method, url, body) {
 }
 function lastCode() {
     const lines = fs.readFileSync(LOG, 'utf8').split('\n').filter((l) => l.includes(`to=${EMAIL}`) && l.includes('reset code'));
-    const m = lines.at(-1)?.match(/<b>(\d{6})<\/b>/);
+    const m = lines.at(-1)?.match(/subject=(\d{6}) is your OzSave reset code/);
     return m?.[1];
 }
 

@@ -11,6 +11,8 @@ import { VerificationService } from 'src/modules/verification/services/verificat
 import { EmailService } from 'src/modules/email/services/email.service';
 import envConfig from 'src/common/config/envConfig';
 import { Verification } from 'src/modules/verification/verification.model';
+import { codeEmail } from 'src/modules/email/templates/code-email';
+import { CODE_TTL_MS as VERIFICATION_CODE_TTL_MS } from 'src/modules/verification/services/verification.service';
 
 @Injectable()
 export class AuthService {
@@ -55,13 +57,13 @@ export class AuthService {
 
 		// AFTER COMMIT (safe)
 		try {
+			const mail = codeEmail('signup', { name: newUser.name, code, minutes: VERIFICATION_CODE_TTL_MS / 60000 });
 			await this.emailService.sendEmail({
 				toEmail: newUser.email,
 				toName: newUser.name,
-				subject: 'Verify your email for OzSave',
-				htmlContent: `<h1>OZSave</h1>
-				  <p>Hello ${newUser.name}, keep this code confidential.</p>
-				  <p>Your verification code is: <b>${code}</b></p>`,
+				subject: mail.subject,
+				htmlContent: mail.html,
+				textContent: mail.text,
 				// no templateId
 			  });
 		} catch (emailErr) {
