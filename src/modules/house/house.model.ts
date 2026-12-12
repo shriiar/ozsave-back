@@ -35,8 +35,14 @@ export class House {
 	})
 	memberInvitations: mongoose.Types.ObjectId[];
 
+	/** shareable join code, e.g. K7P4QX; made when first needed for older houses */
+	@Prop({ type: String, required: false })
+	code?: string;
+
 	createdAt: Date;
 	updatedAt: Date;
 }
 
 export const HouseSchema = SchemaFactory.createForClass(House);
+
+HouseSchema.index({ code: 1 }, { unique: true, sparse: true });

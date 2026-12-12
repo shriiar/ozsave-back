@@ -6,6 +6,7 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { User } from 'src/modules/users/user/users.model';
 import mongoose, { Model } from 'mongoose';
 import { House } from '../house.model';
+import { HouseJoinService } from './house-join.service';
 import e from 'express';
 import { error } from 'console';
 
@@ -17,6 +18,7 @@ export class HouseService {
         @InjectModel(House.name) private readonly houseModel: Model<House>,
         @InjectModel(User.name) private readonly userModel: Model<User>,
         @InjectConnection() private readonly connection: mongoose.Connection,
+        private readonly joinService: HouseJoinService,
     ) { }
 
     // add house
@@ -40,6 +42,8 @@ export class HouseService {
                 members: [new mongoose.Types.ObjectId(user._id)],
             })
             const savedHouse = await newHouse.save({ session });
+            await this.joinService.setNewCode(savedHouse._id, session);
+            await this.joinService.clearRequestOf(user._id, session);
 
             // update user with house id
             await this.userModel.findByIdAndUpdate(

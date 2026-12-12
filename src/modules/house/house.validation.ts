@@ -10,3 +10,11 @@ export class AddHouseDto {
     @MaxLength(20, { message: 'House name must be at most 20 characters long' })
     name: string;
 }
+
+export class JoinHouseDto {
+    @ApiProperty({ example: 'K7P4QX', required: true })
+    @IsString({ message: 'Enter the house code' })
+    @IsNotEmpty({ message: 'Enter the house code' })
+    @MaxLength(20, { message: 'That code is too long' })
+    code: string;
+}
