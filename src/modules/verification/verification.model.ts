@@ -15,6 +15,18 @@ export class Verification {
   @Prop({ type: Date, required: true })
   expiresAt: Date;
 
+  /** when this code was emailed, for the wait before another (older docs: createdAt) */
+  @Prop({ type: Date })
+  sentAt?: Date;
+
+  /** wrong tries on this code */
+  @Prop({ type: Number, default: 0 })
+  attempts: number;
+
+  /** send times in the last hour, for the hourly limit */
+  @Prop({ type: [Date], default: [] })
+  recentSends: Date[];
+
   createdAt: Date;
   updatedAt: Date;
 }
