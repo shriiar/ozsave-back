@@ -28,6 +28,12 @@ export class EmailService {
 
         if (!toEmail) throw new Error('toEmail is required');
 
+        // example.com is reserved and can never receive mail (test accounts use it): log instead of sending
+        if (/@example\.com$/i.test(toEmail)) {
+            console.log(`[email not sent: example.com] to=${toEmail} subject=${subject} body=${(htmlContent || '').replace(/\s+/g, ' ')}`);
+            return { skipped: true };
+        }
+
         const sendSmtpEmail = new SibApiV3Sdk.SendSmtpEmail();
 
         // REQUIRED: sender

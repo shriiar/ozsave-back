@@ -4,6 +4,7 @@ import { User, UserSchema } from "src/modules/users/user/users.model";
 import { CostSchema } from "src/modules/cost/cost.model";
 import { BalanceSchema } from "src/modules/balance/balance.model";
 import { VerificationSchema } from "src/modules/verification/verification.model";
+import { PasswordResetSchema } from "src/modules/verification/password-reset.model";
 import { BillingSchema } from "src/modules/billing/billing.model";
 import { IncomeSchema } from "src/modules/income/income.model";
 import { UserAnalyticsSchema } from "src/modules/user-analytics/user-analytics.model";
@@ -53,6 +54,11 @@ const models = {
 	'Verification': {
 		name: 'Verification',
 		schema: VerificationSchema
+	},
+
+	'PasswordReset': {
+		name: 'PasswordReset',
+		schema: PasswordResetSchema
 	}
 }
 
