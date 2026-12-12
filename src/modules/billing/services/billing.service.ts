@@ -611,7 +611,7 @@ export class BillingService {
 
             if (!houseOk) {
                 throw new Error(
-                    'Invalid request: one or more users are not members of this house',
+                    "Someone on this isn't in the house any more. Refresh and try again.",
                 );
             }
 
@@ -763,16 +763,22 @@ export class BillingService {
                 ? body.sharedBy.map((id) => new Types.ObjectId(id))
                 : (billing.sharedBy as Types.ObjectId[]);
 
+            // Only people being newly added must be house members (same rule as editing a cost)
+            const alreadyOn = new Set(
+                [billing.paidBy as Types.ObjectId, ...(billing.sharedBy as Types.ObjectId[])].map((id) => id.toString()),
+            );
+            const newcomers = [targetPaidBy, ...targetSharedBy].filter((id) => !alreadyOn.has(id.toString()));
+
             const houseOk = await this.houseModel
                 .exists({
                     _id: houseId,
-                    members: { $all: [currentUserId, targetPaidBy, ...targetSharedBy] },
+                    members: { $all: [currentUserId, ...newcomers] },
                 })
                 .session(session);
 
             if (!houseOk) {
                 throw new Error(
-                    'Invalid request: one or more users are not members of this house',
+                    "Someone on this isn't in the house any more. Refresh and try again.",
                 );
             }
 

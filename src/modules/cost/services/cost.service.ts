@@ -1,3 +1,4 @@
+import { formerMembers, joinNames } from 'src/modules/house/services/house-exit.helper';
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import * as moment from 'moment-timezone';
@@ -23,6 +24,13 @@ type CursorPayload = {
     sortOrder: 1 | -1;
 };
 
+
+// Payer's name for the list row, so someone who has since left the house still shows by name
+const PAYER_NAME_STAGES: any[] = [
+    { $lookup: { from: 'users', localField: 'paidBy', foreignField: '_id', as: '_payer', pipeline: [{ $project: { name: 1 } }] } },
+    { $set: { paidByName: { $ifNull: [{ $first: '$_payer.name' }, null] } } },
+    { $unset: '_payer' },
+];
 
 @Injectable()
 export class CostService {
@@ -122,7 +130,8 @@ export class CostService {
                     data: [
                         { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
                         { $skip: skip },
-                        { $limit: limit }
+                        { $limit: limit },
+                        ...PAYER_NAME_STAGES,
                     ],
                     total: [
                         { $count: "total" }
@@ -306,6 +315,7 @@ export class CostService {
           },
           { $sort: { [sortField]: sortOrder, _id: sortOrder } },
           { $limit: limit + 1 },
+          ...PAYER_NAME_STAGES,
         ];
       
         // ✅ name sorting should be case-insensitive-ish
@@ -392,7 +402,7 @@ export class CostService {
                         },
                     },
                 ]).session(session);
-                if (!res) throw new Error('Invalid request');
+                if (!res) throw new Error("Someone on this isn't in the house any more. Refresh and try again.");
 
                 // dollars -> cents
                 const amountCents = toCents(cost.amount);
@@ -471,6 +481,35 @@ export class CostService {
                 ? body.sharedBy.map(id => new Types.ObjectId(id))
                 : (cost.sharedBy as Types.ObjectId[]);
 
+            // Only people being newly added must be house members: someone already on this cost stays on it
+            // after leaving the house, so an old cost can still be edited without silently dropping them
+            const alreadyOn = new Set([cost.paidBy, ...(cost.sharedBy as Types.ObjectId[])].map(id => id.toString()));
+            const newcomers = [targetPaidBy, ...targetSharedBy].filter(id => !alreadyOn.has(id.toString()));
+
+            // Someone on this cost has left (they were settled up to leave). Changing who paid, the split or the
+            // amount would hand them a new balance nobody can settle, so only the name, category, date and
+            // notes can change from now on.
+            const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
+            const gone = await formerMembers(
+                this.connection,
+                (houseDoc?.members ?? []) as Types.ObjectId[],
+                [cost.paidBy as Types.ObjectId, ...(cost.sharedBy as Types.ObjectId[])],
+                session,
+            );
+            if (gone.length) {
+                const sameSet = (a: Types.ObjectId[], b: Types.ObjectId[]) =>
+                    a.length === b.length && a.map(String).sort().join() === b.map(String).sort().join();
+                const moneyChanged =
+                    (body.amount !== undefined && toCents(body.amount) !== cost.amountCents) ||
+                    !targetPaidBy.equals(cost.paidBy as Types.ObjectId) ||
+                    !sameSet(targetSharedBy, cost.sharedBy as Types.ObjectId[]);
+                if (moneyChanged) {
+                    throw new Error(
+                        `${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this cost's amount and split can't change any more. You can still edit the name, category, date and notes.`,
+                    );
+                }
+            }
+
             const [res] = await this.houseModel.aggregate([
                 {
                     $match: {
@@ -478,14 +517,13 @@ export class CostService {
                         members: {
                             $all: [
                                 new Types.ObjectId(user._id),
-                                targetPaidBy,
-                                ...targetSharedBy,
+                                ...newcomers,
                             ],
                         },
                     },
                 },
             ]).session(session);
-            if (!res) throw new Error('Invalid request');
+            if (!res) throw new Error("Someone on this isn't in the house any more. Refresh and try again.");
 
             const oldSnap = {
                 house: new Types.ObjectId(cost.house as any),
@@ -575,10 +613,25 @@ export class CostService {
             session.startTransaction();
 
             // get the doc first so we can reverse its effect
-            const deleted = await this.costModel.findOneAndDelete({
+            const existing = await this.costModel.findOne({
                 _id: new Types.ObjectId(costId),
                 house: new Types.ObjectId(user.house),
             }).session(session);
+            if (!existing) throw new Error('Invalid request');
+
+            // deleting would give someone who left a balance nobody can settle
+            const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
+            const gone = await formerMembers(
+                this.connection,
+                (houseDoc?.members ?? []) as Types.ObjectId[],
+                [existing.paidBy as Types.ObjectId, ...(existing.sharedBy as Types.ObjectId[])],
+                session,
+            );
+            if (gone.length) {
+                throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this cost can't be deleted any more.`);
+            }
+
+            const deleted = await this.costModel.findOneAndDelete({ _id: existing._id }).session(session);
             if (!deleted) throw new Error('Invalid request');
 
             await this.balanceService.applyForRemove(

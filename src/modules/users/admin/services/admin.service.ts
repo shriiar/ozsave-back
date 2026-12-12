@@ -2,6 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
 import { House } from 'src/modules/house/house.model';
+import { Balance } from 'src/modules/balance/balance.model';
+import { Billing } from 'src/modules/billing/billing.model';
+import { prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
 import { User } from '../../user/users.model';
 import { IUser } from '../../user/users.interface';
 import { COLLECTIONS } from 'src/common/config/consts';
@@ -13,6 +16,8 @@ export class AdminService {
     constructor(
         @InjectModel(House.name) private readonly houseModel: Model<House>,
         @InjectModel(User.name) private readonly userModel: Model<User>,
+        @InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
+        @InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
         @InjectConnection() private readonly connection: mongoose.Connection,
     ) { }
 
@@ -200,11 +205,21 @@ export class AdminService {
             // start transaction
             session.startTransaction();
 
-            // check if user is already in a house
+            // the admin can't remove themselves (that would leave the house with an admin who isn't a member);
+            // they hand admin over first, then leave
+            if (userId === user._id.toString()) {
+                throw new Error("Admin can not remove himself");
+            }
+
             const member = await this.userModel.findById(userId).session(session);
 
             // check if user is already exist
             if (!member) {
+                throw new Error("Member not found");
+            }
+
+            // only someone in the admin's own house can be removed
+            if (!member.house || member.house.toString() !== user.house?.toString()) {
                 throw new Error("Member not found");
             }
 
@@ -214,9 +229,21 @@ export class AdminService {
                 throw new Error("House not found");
             }
 
+            const memberId = new mongoose.Types.ObjectId(userId);
+
+            // money settled, no running bill left without a payer; then off every running bill's split
+            await prepareMemberExit({
+                balanceModel: this.balanceModel,
+                billingModel: this.billingModel,
+                houseId: user.house,
+                memberId,
+                name: member.name,
+                session,
+            });
+
             // update user
             await this.userModel.updateOne(
-                { _id: new mongoose.Types.ObjectId(userId) },
+                { _id: memberId },
                 {
                     $set: {
                         house: null,

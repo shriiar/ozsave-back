@@ -5,6 +5,9 @@ import mongoose, { Model, Types } from 'mongoose';
 import { isIn } from 'class-validator';
 import { IFullUser, IUser } from '../users.interface';
 import { House } from 'src/modules/house/house.model';
+import { Balance } from 'src/modules/balance/balance.model';
+import { Billing } from 'src/modules/billing/billing.model';
+import { prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
 import { COLLECTIONS, REFERENCE } from 'src/common/config/consts';
 import { CLIENT_RENEG_LIMIT } from 'tls';
 
@@ -14,6 +17,8 @@ export class UsersService {
 	constructor(
 		@InjectModel(User.name) private readonly userModel: Model<User>,
 		@InjectModel(House.name) private readonly houseModel: Model<House>,
+		@InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
+		@InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
 		@InjectConnection() private readonly connection: mongoose.Connection,
 	) { }
 
@@ -256,6 +261,16 @@ async getProfile(user: IFullUser) {
 			if (!res) {
 				throw new Error("Invalid request");
 			}
+
+			// same rules as being removed: settle up and sort out bills first, then off running bill splits
+			await prepareMemberExit({
+				balanceModel: this.balanceModel,
+				billingModel: this.billingModel,
+				houseId: user.house,
+				memberId: user._id,
+				name: null,
+				session,
+			});
 
 			// update user
 			await this.userModel.updateOne(

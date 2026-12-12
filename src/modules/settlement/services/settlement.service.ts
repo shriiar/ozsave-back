@@ -1,3 +1,4 @@
+import { formerMembers, joinNames } from 'src/modules/house/services/house-exit.helper';
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
@@ -48,7 +49,7 @@ export class SettlementService {
                     },
                 ])
                 .session(session);
-            if (!res) throw new Error("Invalid request");
+            if (!res) throw new Error("That person isn't in the house any more. Refresh and try again.");
 
             const amountCents = toCents(body.amount);
             if (amountCents <= 0) throw new Error("Invalid request");
@@ -119,6 +120,13 @@ export class SettlementService {
 
             if (!new Types.ObjectId(settlement.fromUser as any).equals(new Types.ObjectId(user._id))) {
                 throw new Error("Invalid request");
+            }
+
+            // a payment with someone who left can't change: it would reopen a balance nobody can settle
+            {
+                const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
+                const gone = await formerMembers(this.connection, (houseDoc?.members ?? []) as Types.ObjectId[], [settlement.fromUser as any, settlement.toUser as any], session);
+                if (gone.length) throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this payment can't be changed any more.`);
             }
 
             // get the balance doc from balance collection 
@@ -200,10 +208,20 @@ export class SettlementService {
             session.startTransaction();
 
             // get the doc first so we can reverse its effect
-            const deleted = await this.settlementModel.findOneAndDelete({
+            const existing = await this.settlementModel.findOne({
                 _id: new Types.ObjectId(settlementId),
                 house: new Types.ObjectId(user.house),
             }).session(session);
+            if (!existing) throw new Error('Invalid request');
+
+            // a payment with someone who left can't change: it would reopen a balance nobody can settle
+            {
+                const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
+                const gone = await formerMembers(this.connection, (houseDoc?.members ?? []) as Types.ObjectId[], [existing.fromUser as any, existing.toUser as any], session);
+                if (gone.length) throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this payment can't be deleted any more.`);
+            }
+
+            const deleted = await this.settlementModel.findOneAndDelete({ _id: existing._id }).session(session);
             if (!deleted) throw new Error('Invalid request');
 
             await this.balanceService.applyForRemove(
