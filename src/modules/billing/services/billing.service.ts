@@ -298,6 +298,10 @@ export class BillingService {
                     amountCents: 1,
                     amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
                     frequency: 1,
+                    // For the app's list rows: category icon, who pays, and your share
+                    category: 1,
+                    paidBy: 1,
+                    sharedBy: 1,
                     startDate: 1,
                     nextRunAt: 1,
                     lastRunAt: 1,

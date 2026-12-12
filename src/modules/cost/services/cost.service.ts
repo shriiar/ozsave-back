@@ -110,7 +110,11 @@ export class CostService {
                     // expose dollars to UI
                     amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
                     amountCents: 1,
-                    userShare: 1
+                    userShare: 1,
+                    // For the list row: who paid, how many share it, and whether you're one of them
+                    paidBy: 1,
+                    sharedCount: { $size: { $ifNull: ["$sharedBy", []] } },
+                    includesMe: { $in: [new Types.ObjectId(user._id), { $ifNull: ["$sharedBy", []] }] },
                 }
             },
             {
@@ -294,6 +298,10 @@ export class CostService {
               amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
               amountCents: 1,
               userShare: 1,
+              // For the list row: who paid, how many share it, and whether you're one of them
+              paidBy: 1,
+              sharedCount: { $size: { $ifNull: ["$sharedBy", []] } },
+              includesMe: { $in: [new Types.ObjectId(user._id), { $ifNull: ["$sharedBy", []] }] },
             },
           },
           { $sort: { [sortField]: sortOrder, _id: sortOrder } },
