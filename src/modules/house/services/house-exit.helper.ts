@@ -29,11 +29,11 @@ export function runningBillsFilter(houseId: Types.ObjectId) {
  * Checks someone can leave and tidies their bills. In order:
  *  1. Money owing either way blocks it (they can't settle up once they're out).
  *  2. A bill someone else pays that's split with only them blocks it (it would be split with no one).
- *  3. Bills they pay that are shared with others: without `confirmBills` this throws 409 listing them, so
- *     the app can ask "these bills will be deleted, continue?" and retry. Their bills shared with no one
- *     else aren't mentioned: they're nobody else's business.
- * Then every repeating bill they pay is deleted (running or paused), and they're taken off the split of
- * running bills others pay. Past costs keep them by name; their balance is zero, so nothing is owed.
+ *  3. Bills they pay that others share: without `confirmBills` this throws 409 saying who each bill moves
+ *     to (the first other person sharing it), so the app can ask and retry. Bills just for themselves
+ *     aren't mentioned: they're nobody else's business.
+ * Then each shared bill gets its new payer, bills just for them are deleted, and they're taken off the split
+ * of running bills others pay. Past costs keep them by name; their balance is zero, so nothing is owed.
  */
 export async function prepareMemberExit({ balanceModel, billingModel, houseId, memberId, name, session, confirmBills }: ExitArgs) {
     const house = new mongoose.Types.ObjectId(String(houseId));
@@ -69,20 +69,35 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
 
     if (problems.length) throw new Error(problems.join(' '));
 
-    // 3) Bills they pay that others share in: ask first
+    // 3) Bills they pay that others share in: each one passes to the first other person sharing it
+    //    (in the bill's own order), who pays it from now on. Ask first, naming who gets which bill.
     const theirBills = await billingModel.find({ house, paidBy: member }).select({ name: 1, sharedBy: 1 }).session(session).lean();
-    const shared = theirBills.filter(b => (b.sharedBy ?? []).some((id: any) => !member.equals(id)));
-    if (shared.length && !confirmBills) {
-        const list = shared.map(b => b.name).join(', ');
+    const handovers = theirBills
+        .map(b => ({ bill: b, to: (b.sharedBy ?? []).find((id: any) => !member.equals(id)) as Types.ObjectId | undefined }))
+        .filter(h => !!h.to);
+    const ownOnly = theirBills.filter(b => !handovers.some(h => h.bill._id.equals(b._id)));
+
+    if (handovers.length && !confirmBills) {
+        const people = await billingModel.db
+            .collection('users')
+            .find({ _id: { $in: handovers.map(h => h.to!) } }, { projection: { name: 1 }, session })
+            .toArray();
+        const firstName = (id: Types.ObjectId) => String(people.find(p => p._id.equals(id))?.name ?? 'someone').split(' ')[0];
+        const list = handovers.map(h => `${h.bill.name} → ${firstName(h.to!)}`).join(', ');
+        const one = handovers.length === 1;
         throw new ConflictException(
-            `${who} ${you ? 'pay' : 'pays'} for ${shared.length === 1 ? 'a bill' : 'bills'} shared with others: ${list}. ` +
-            `${you ? 'Leaving' : `Removing ${name || 'them'}`} deletes ${shared.length === 1 ? 'it' : 'them'}, and ${shared.length === 1 ? 'it' : 'they'} won't repeat any more. Past costs stay.`,
+            `${who} ${you ? 'pay' : 'pays'} for ${one ? 'a bill' : 'bills'} shared with others. ` +
+            `${one ? 'It moves' : 'They move'} to the next person sharing ${one ? 'it' : 'each one'}, who pays from now on: ${list}. Past costs stay.`,
         );
     }
 
-    // Their repeating bills go: nobody in the house would be paying them any more
-    if (theirBills.length) {
-        await billingModel.deleteMany({ _id: { $in: theirBills.map(b => b._id) } }, { session });
+    // Hand each shared bill over and take the leaver off it
+    for (const h of handovers) {
+        await billingModel.updateOne({ _id: h.bill._id }, { $set: { paidBy: h.to }, $pull: { sharedBy: member } }, { session });
+    }
+    // Bills just for themselves go: nobody else is part of them
+    if (ownOnly.length) {
+        await billingModel.deleteMany({ _id: { $in: ownOnly.map(b => b._id) } }, { session });
     }
     // Off the split of running bills others pay, so later costs aren't shared with someone who left
     await billingModel.updateMany({ ...running, sharedBy: member }, { $pull: { sharedBy: member } }, { session });

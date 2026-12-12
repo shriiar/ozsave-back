@@ -346,37 +346,55 @@ const CASES = {
         check('D1b', 'Taken off running bill splits when they leave', r.ok && !bill.sharedBy.map(String).includes(U.ben.id), `${r.status} ${r.message}; sharedBy ${bill.sharedBy.length}`);
     },
     async D2() {
-        // Ben pays a bill he shares with Ava: first ask, then on "yes" remove him and delete the bill
+        // Ben pays a bill he shares with Ava: ask first, then on "yes" it passes to Ava
         const id = await addBill('ava', 'D2 internet', 'ben', ['ava', 'ben']);
         const ask = await remove('ava', 'ben');
-        const stillIn = (await houseOf('ben')) === TH && !!(await C.billings.findOne({ _id: oid(id) }));
+        const before = await C.billings.findOne({ _id: oid(id) });
         const yes = await remove('ava', 'ben', true);
-        const gone = !(await C.billings.findOne({ _id: oid(id) }));
-        check('D2', 'Bill they pay, shared with others: asks first, then deletes it', ask.status === 409 && stillIn && yes.ok && gone && (await houseOf('ben')) === null,
-            `ask: ${ask.status} "${ask.message}" · yes: ${yes.status}; bill deleted: ${gone}`);
+        const bill = await C.billings.findOne({ _id: oid(id) });
+        const ok = ask.status === 409 && before.paidBy.toString() === U.ben.id && yes.ok && bill
+            && bill.paidBy.toString() === U.ava.id && bill.sharedBy.map(String).join() === U.ava.id;
+        check('D2', 'Bill they pay, shared with others: asks, then passes to the next sharer', ok,
+            `ask: ${ask.status} "${ask.message}" · yes: ${yes.status}; now paid by ${bill ? (bill.paidBy.toString() === U.ava.id ? 'Ava' : bill.paidBy) : 'deleted'}`);
     },
     async D2b() {
-        const id = await addBill('ava', 'D2b internet', 'ben', ['ava', 'ben']);
+        const id = await addBill('ava', 'D2b internet', 'ben', ['ben', 'ava']);
         const ask = await leave('ben');
         const yes = await leave('ben', true);
-        const gone = !(await C.billings.findOne({ _id: oid(id) }));
-        check('D2b', 'Same when they leave on their own', ask.status === 409 && yes.ok && gone, `ask: ${ask.status} "${ask.message}" · yes: ${yes.status}; bill deleted: ${gone}`);
+        const bill = await C.billings.findOne({ _id: oid(id) });
+        check('D2b', 'Same when they leave on their own', ask.status === 409 && yes.ok && bill?.paidBy.toString() === U.ava.id && !bill.sharedBy.map(String).includes(U.ben.id),
+            `ask: ${ask.status} "${ask.message}" · yes: ${yes.status}`);
     },
     async D2c() {
-        // Ben's own bill (just him) plus one shared with Ava: only the shared one is named, both are deleted
+        // Ben's own bill (just him) plus one shared with Ava: only the shared one is named; own one deleted
         const own = await addBill('ben', 'D2c gym', 'ben', ['ben']);
         const sharedId = await addBill('ben', 'D2c netflix', 'ben', ['ava', 'ben']);
         const ask = await remove('ava', 'ben');
         const yes = await remove('ava', 'ben', true);
-        const left = await C.billings.countDocuments({ _id: { $in: [oid(own), oid(sharedId)] } });
-        check('D2c', "Their own bills aren't named, but are deleted too", ask.status === 409 && /netflix/.test(ask.message) && !/gym/.test(ask.message) && yes.ok && left === 0,
-            `ask: "${ask.message}" · bills left: ${left}`);
+        const gymGone = !(await C.billings.findOne({ _id: oid(own) }));
+        const netflix = await C.billings.findOne({ _id: oid(sharedId) });
+        check('D2c', "Their own bills aren't named and are deleted; shared ones move", ask.status === 409 && /netflix/.test(ask.message) && !/gym/.test(ask.message) && yes.ok && gymGone && netflix?.paidBy.toString() === U.ava.id,
+            `ask: "${ask.message}" · gym deleted: ${gymGone} · netflix now paid by Ava: ${netflix?.paidBy.toString() === U.ava.id}`);
+    },
+    async D2f() {
+        // "Whoever comes first": shared by Ben, Cara, Ava in that order -> Cara
+        const id = await addBill('ben', 'D2f rent', 'ben', ['ben', 'cara', 'ava']);
+        const yes = await remove('ava', 'ben', true);
+        const bill = await C.billings.findOne({ _id: oid(id) });
+        check('D2f', 'The first other person in the split takes it over', yes.ok && bill?.paidBy.toString() === U.cara.id && bill.sharedBy.length === 2, `paid by ${bill?.paidBy.toString() === U.cara.id ? 'Cara' : bill?.paidBy}`);
+    },
+    async D2g() {
+        // Ben pays but isn't sharing it (paid for Ava and Cara) -> Ava, the first in its split
+        const id = await addBill('ben', 'D2g gift', 'ben', ['ava', 'cara']);
+        const yes = await remove('ava', 'ben', true);
+        const bill = await C.billings.findOne({ _id: oid(id) });
+        check('D2g', "A bill they pay but don't share passes to the first sharer", yes.ok && bill?.paidBy.toString() === U.ava.id && bill.sharedBy.length === 2, `paid by ${bill?.paidBy.toString() === U.ava.id ? 'Ava' : bill?.paidBy}`);
     },
     async D2d() {
         // only a bill just for himself: nothing to ask about
         const own = await addBill('ben', 'D2d gym', 'ben', ['ben']);
         const r = await remove('ava', 'ben');
-        check('D2d', 'Only their own bills: no question, removed, bills deleted', r.ok && !(await C.billings.findOne({ _id: oid(own) })), `${r.status} ${r.message}`);
+        check('D2d', 'Only their own bills: no question, removed, those bills deleted', r.ok && !(await C.billings.findOne({ _id: oid(own) })), `${r.status} ${r.message}`);
     },
     async D2e() {
         // owing money is reported before the bill question
@@ -427,10 +445,12 @@ const CASES = {
         check('P1', "Planner shows only your bills, at your share", p.ok && names.join() === 'P1 netflix $15' && p.total === 15, `${p.status} items: ${names.join(', ') || 'none'} · total $${p.total}`);
     },
     async P2() {
+        // Ben pays Netflix ($30) shared with Ava; he leaves, so it moves to Ava, now its only sharer
         await addBill('ben', 'P2 netflix', 'ben', ['ava', 'ben']);
         must(await remove('ava', 'ben', true), 'remove ben');
         const p = await planner('ava');
-        check('P2', 'After the payer leaves, their shared bill is gone from your planner', p.ok && p.items.length === 0 && p.total === 0, `items: ${p.items.map(b => b.name).join(', ') || 'none'}`);
+        const names = p.items.map(b => `${b.name} $${b.amount}`);
+        check('P2', "After the payer leaves, you take the bill over: full amount in your planner", p.ok && names.join() === 'P2 netflix $30', `items: ${names.join(', ') || 'none'}`);
     },
 
     // ---- E. what the person who left sees ----
@@ -522,6 +542,7 @@ if (process.argv.includes('--rebills')) {
     await reset();
     await addBill('ben', 'Netflix', 'ben', ['ava', 'ben']);
     await addBill('ben', 'Gym', 'ben', ['ben']);
+    await addBill('ava', 'Internet', 'ava', ['ava', 'ben', 'cara']);
     console.log('Bills scene rebuilt');
     await client.close();
     process.exit(0);
