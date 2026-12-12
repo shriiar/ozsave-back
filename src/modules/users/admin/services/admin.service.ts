@@ -411,7 +411,8 @@ export class AdminService {
 
     /**
      * The admin leaves a house they're alone in. With nobody to hand it to, the house goes, along with
-     * everything filed under it (costs, incomes, bills, payments, balances, stats). Their account stays;
+     * everything filed under it (costs, bills, payments, balances, stats). Incomes are the person's own and
+     * stay. Their account stays;
      * they land on the "no house" screen and can start or join another.
      * Without `confirm` this throws 409 saying what will be deleted, so the app can ask first.
      * With other members it refuses: make someone else the admin first.
@@ -436,7 +437,7 @@ export class AdminService {
         if (!confirm) {
             throw new ConflictException(
                 `You're the only member of ${house.name}. Leaving deletes the house and everything in it: ` +
-                `all its costs, incomes, bills and payments. This can't be undone.`,
+                `all its costs, bills and payments. Your incomes stay with you. This can't be undone.`,
             );
         }
 

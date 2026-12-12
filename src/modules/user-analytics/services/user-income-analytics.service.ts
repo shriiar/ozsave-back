@@ -13,7 +13,6 @@ type IdLike = Types.ObjectId | string;
 
 interface IncomeAddInput {
   userId: IdLike;
-  houseId: IdLike;
   amountCents: number;
   date: Date | string | number;
   tags?: string[];
@@ -23,7 +22,6 @@ interface IncomeAddInput {
 
 interface IncomeEditInput {
   userId: IdLike;
-  houseId: IdLike;
   old: {
     amountCents: number;
     date: Date | string | number;
@@ -42,7 +40,6 @@ interface IncomeEditInput {
 
 interface IncomeDeleteInput {
   userId: IdLike;
-  houseId: IdLike;
   amountCents: number;
   date: Date | string | number;
   tags?: string[];
@@ -64,7 +61,6 @@ export class UserIncomeAnalyticsService {
   async onIncomeAdd(input: IncomeAddInput, session?: ClientSession) {
     await this.applyIncomeDelta({
       userId: input.userId,
-      houseId: input.houseId,
       date: input.date,
       amountDelta: this.assertCents(input.amountCents),
       countDelta: 1,
@@ -78,7 +74,6 @@ export class UserIncomeAnalyticsService {
   async onIncomeDelete(input: IncomeDeleteInput, session?: ClientSession) {
     await this.applyIncomeDelta({
       userId: input.userId,
-      houseId: input.houseId,
       date: input.date,
       amountDelta: -this.assertCents(input.amountCents),
       countDelta: -1,
@@ -116,7 +111,6 @@ export class UserIncomeAnalyticsService {
 
       await this.applyIncomeDelta({
         userId: input.userId,
-        houseId: input.houseId,
         date: input.next.date,
         amountDelta: diff,
         countDelta: 0,
@@ -131,7 +125,6 @@ export class UserIncomeAnalyticsService {
     // Otherwise, reverse old snapshot...
     await this.applyIncomeDelta({
       userId: input.userId,
-      houseId: input.houseId,
       date: input.old.date,
       amountDelta: -oldAmt,
       countDelta: -1,
@@ -144,7 +137,6 @@ export class UserIncomeAnalyticsService {
     // ...and apply new snapshot
     await this.applyIncomeDelta({
       userId: input.userId,
-      houseId: input.houseId,
       date: input.next.date,
       amountDelta: newAmt,
       countDelta: 1,
@@ -181,7 +173,6 @@ export class UserIncomeAnalyticsService {
 
   private async applyIncomeDelta(args: {
     userId: IdLike;
-    houseId: IdLike;
     date: Date | string | number;
     amountDelta: number; // cents
     countDelta: number;  // +/-1 or 0
@@ -191,7 +182,6 @@ export class UserIncomeAnalyticsService {
     session?: ClientSession;
   }) {
     const userId = this.toId(args.userId);
-    const houseId = this.toId(args.houseId);
     const { dayKey, dayUtc } = this.dayParts(args.date);
 
     // base increments
@@ -227,12 +217,14 @@ export class UserIncomeAnalyticsService {
       inc[key] = (inc[key] ?? 0) + args.amountDelta;
     }
 
+    // Income totals live on the person's own row (house: null), apart from house spending,
+    // so they stay with them when they leave or change house
     await this.analyticsModel.updateOne(
-      { user: userId, house: houseId, dayKey },
+      { user: userId, house: null, dayKey },
       {
         $setOnInsert: {
           user: userId,
-          house: houseId,
+          house: null,
           day: dayUtc,
           dayKey,
         },

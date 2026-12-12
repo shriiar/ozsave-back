@@ -78,8 +78,7 @@ export class Income {
   @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
   updatedBy: Types.ObjectId;
 
-  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'House', required: true })
-  house: Types.ObjectId;
+  // No house: income belongs to the person, so it follows them from house to house
 
   createdAt: Date;
   updatedAt: Date;
@@ -107,9 +106,5 @@ IncomeSchema.set('toJSON', {
 IncomeSchema.set('toObject', { virtuals: true });
 
 // indexes (fast lists + filters)
-IncomeSchema.index({ house: 1, date: -1 });
-IncomeSchema.index({ house: 1, receivedBy: 1, date: -1 });
-IncomeSchema.index({ house: 1, status: 1, date: -1 });
-IncomeSchema.index({ house: 1, job: 1, date: -1 });
-// optional: make externalRef unique per house if you want strict dedupe
-// IncomeSchema.index({ house: 1, externalRef: 1 }, { unique: true, sparse: true });
+IncomeSchema.index({ addedBy: 1, date: -1 });
+IncomeSchema.index({ addedBy: 1, amountCents: -1 });

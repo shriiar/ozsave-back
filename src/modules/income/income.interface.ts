@@ -36,7 +36,6 @@ export interface IIncome {
 
   addedBy: mongoose.Types.ObjectId;
   updatedBy: mongoose.Types.ObjectId;
-  house: mongoose.Types.ObjectId;
 
   createdAt?: Date;
   updatedAt?: Date;

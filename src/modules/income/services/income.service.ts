@@ -62,12 +62,7 @@ export class IncomeService {
     // IMPORTANT: income belongs to current user
     searchCond.push({ addedBy: new Types.ObjectId(user._id) });
 
-    const matchStage = {
-      $match: {
-        ...(searchCond.length && { $and: searchCond }),
-        house: new Types.ObjectId(user.house),
-      },
-    };
+    const matchStage = { $match: { $and: searchCond } };
 
     const [res] = await this.incomeModel.aggregate([
       matchStage,
@@ -157,8 +152,7 @@ export class IncomeService {
   
     const searchCond: any[] = [];
   
-    // enforce house + owner (same rule as getIncomes)
-    searchCond.push({ house: new Types.ObjectId(user.house) });
+    // income belongs to the person, whichever house they're in (or none)
     searchCond.push({ addedBy: new Types.ObjectId(user._id) });
   
     if (from) searchCond.push({ date: { $gte: from } });
@@ -281,7 +275,6 @@ export class IncomeService {
       {
         $match: {
           _id: new Types.ObjectId(id),
-          house: new Types.ObjectId(user.house),
           addedBy: new Types.ObjectId(user._id),
         },
       },
@@ -312,10 +305,7 @@ export class IncomeService {
   }
 
   async addIncome(body: AddIncomeDto, user: IUser) {
-    if (!user.house) {
-      throw new BadRequestException('User has no house');
-    }
-
+    // No house needed: income belongs to the person
     const session = await this.connection.startSession();
 
     try {
@@ -340,7 +330,6 @@ export class IncomeService {
 
         addedBy: new Types.ObjectId(user._id),
         updatedBy: new Types.ObjectId(user._id),
-        house: new Types.ObjectId(user.house),
       });
 
       await income.save({ session });
@@ -349,7 +338,6 @@ export class IncomeService {
       await this.userIncomeAnalyticsService.onIncomeAdd(
         {
           userId: income.addedBy,
-          houseId: income.house,
           amountCents: income.amountCents,
           date: income.date,
           tags: income.tags,
@@ -377,7 +365,6 @@ export class IncomeService {
 
       const income = await this.incomeModel.findOne({
         _id: new Types.ObjectId(incomeId),
-        house: new Types.ObjectId(user.house),
         addedBy: new Types.ObjectId(user._id), // HARD RULE: can only edit own income
       }).session(session);
 
@@ -418,7 +405,6 @@ export class IncomeService {
 
       // never allow these from client
       delete updateDto.addedBy;
-      delete updateDto.house;
 
       if (updateDto.amount != null) {
         updateDto.amountCents = toCents(updateDto.amount);
@@ -445,7 +431,6 @@ export class IncomeService {
       await this.userIncomeAnalyticsService.onIncomeEdit(
         {
           userId: income.addedBy,
-          houseId: income.house,
           old: oldSnap,
           next: newSnap,
         },
@@ -471,7 +456,6 @@ export class IncomeService {
 
       const income = await this.incomeModel.findOne({
         _id: new Types.ObjectId(incomeId),
-        house: new Types.ObjectId(user.house),
         addedBy: new Types.ObjectId(user._id), // only owner can delete
       }).session(session);
 
@@ -489,7 +473,6 @@ export class IncomeService {
       // snapshot BEFORE delete for analytics
       const snap = {
         userId: new Types.ObjectId(income.addedBy as any),
-        houseId: new Types.ObjectId(income.house as any),
         amountCents: income.amountCents,
         date: income.date,
         tags: income.tags ?? [],
@@ -504,7 +487,6 @@ export class IncomeService {
       await this.userIncomeAnalyticsService.onIncomeDelete(
         {
           userId: snap.userId,
-          houseId: snap.houseId,
           amountCents: snap.amountCents,
           date: snap.date,
           tags: snap.tags,

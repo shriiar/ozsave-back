@@ -49,16 +49,16 @@ export class UserAnalyticsService {
 
     // ONE query for everything
     const allKeys = Array.from(new Set([...currentKeys, ...prevKeys, ...trendKeys, ...prevTrendKeys]));
+    // Spending comes from this house's rows, income from the person's own rows (house: null)
     const docs = await this.analyticsModel
       .find({
         user: user._id,
-        house: user.house,
+        house: { $in: [user.house ?? null, null] },
         dayKey: { $in: allKeys },
       })
       .lean();
 
-    const byDayKey = new Map<string, any>();
-    for (const d of docs as any[]) byDayKey.set(d.dayKey, d);
+    const byDayKey = this.mergeDayDocs(docs as any[]);
 
     const buildRowsAndTotals = (keys: string[]) => {
       let totalCost = 0;
@@ -1038,6 +1038,28 @@ export class UserAnalyticsService {
     return results;
   }
 
+  /** One doc per day: adds up the numbers of the house row and the person's own (income) row. */
+  private mergeDayDocs(docs: any[]): Map<string, any> {
+    const skip = new Set(['_id', 'user', 'house', 'day', 'dayKey', 'createdAt', 'updatedAt', '__v']);
+    const add = (into: any, from: any) => {
+      for (const [k, v] of Object.entries(from ?? {})) {
+        if (skip.has(k)) continue;
+        if (typeof v === 'number') into[k] = (Number(into[k]) || 0) + v;
+        else if (v && typeof v === 'object' && !(v instanceof Date) && !(v as any)._bsontype) {
+          into[k] = into[k] && typeof into[k] === 'object' ? into[k] : {};
+          add(into[k], v);
+        }
+      }
+    };
+    const out = new Map<string, any>();
+    for (const d of docs) {
+      const cur = out.get(d.dayKey);
+      if (!cur) out.set(d.dayKey, { dayKey: d.dayKey, day: d.day });
+      add(out.get(d.dayKey), d);
+    }
+    return out;
+  }
+
   private async buildBillingSavingsPlanner(user: IUser, anchorDayKey: string) {
     const tz = 'Australia/Melbourne';
     const today = DateTime.now().setZone(tz).startOf('day');
@@ -1060,7 +1082,7 @@ export class UserAnalyticsService {
       this.analyticsModel
         .find({
           user: user._id,
-          house: user.house,
+          house: { $in: [user.house ?? null, null] }, // house spending + own income
           dayKey: { $in: this.listDayKeys(monthStart, today < monthEnd ? today : monthEnd) },
         })
         .lean(),

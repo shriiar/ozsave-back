@@ -10,8 +10,9 @@ export class UserAnalytics {
     @Prop({ type: Types.ObjectId, ref: 'User', required: true })
     user: Types.ObjectId;
 
-    @Prop({ type: Types.ObjectId, ref: 'House', required: true })
-    house: Types.ObjectId;
+    // null on a person's own row (income); set on rows for their spending in a house
+    @Prop({ type: Types.ObjectId, ref: 'House', required: false, default: null })
+    house: Types.ObjectId | null;
 
     @Prop({ type: Date, required: true })
     day: Date; // bucketed at local midnight -> stored as UTC

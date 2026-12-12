@@ -467,7 +467,7 @@ export class GemeniService {
         const docs = await this.analyticsModel
             .find({
                 user: userId,
-                house: houseId,
+                house: { $in: [houseId, null] }, // house spending + own income
                 day: { $gte: start, $lt: end },
             })
             .sort({ day: 1 })
@@ -544,7 +544,7 @@ export class GemeniService {
         const docs = await this.analyticsModel
             .find({
                 user: userId,
-                house: houseId,
+                house: { $in: [houseId, null] }, // house spending + own income
                 day: { $gte: start, $lt: end },
             })
             .sort({ day: 1 })

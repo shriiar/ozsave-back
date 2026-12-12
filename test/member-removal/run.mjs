@@ -104,6 +104,7 @@ async function seed() {
 // Back to: Test House = Ava (admin), Ben, Cara · Other House = Dan (admin), Eve · no money, bills or invites
 async function reset() {
     for (const k of ['costs', 'balances', 'billings', 'settlements', 'incomes']) await C[k].deleteMany({});
+    await db.collection('useranalytics').deleteMany({});
     await C.houses.updateOne({ _id: oid(TH) }, { $set: { admin: oid(U.ava.id), members: ['ava', 'ben', 'cara'].map(k => oid(U[k].id)), memberInvitations: [] } });
     await C.houses.updateOne({ _id: oid(OH) }, { $set: { admin: oid(U.dan.id), members: ['dan', 'eve'].map(k => oid(U[k].id)), memberInvitations: [] } });
     const set = (k, house, role) => C.users.updateOne({ _id: oid(U[k].id) }, { $set: { house: oid(house), role, houseInvitations: [] } });
@@ -465,14 +466,15 @@ const CASES = {
         const keep = await addCost('ava', 'H3 test house cost', 30, 'ava', ['ava', 'ben']);
         const r = await call(U.eve.token, 'PUT', '/admin/leave-and-delete-house?confirm=true');
         const left = {};
-        for (const c of ['costs', 'incomes', 'billings', 'balances', 'settlements', 'analytics', 'useranalytics']) left[c] = await db.collection(c).countDocuments({ house: solo });
+        for (const c of ['costs', 'billings', 'balances', 'settlements', 'analytics', 'useranalytics']) left[c] = await db.collection(c).countDocuments({ house: solo });
+        const incomeKept = !!(await C.incomes.findOne({ name: 'Solo pay' }));
         const eve = await C.users.findOne({ _id: oid(U.eve.id) });
         const cara = await C.users.findOne({ _id: oid(U.cara.id) });
         const ok = r.ok && !(await C.houses.findOne({ _id: solo })) && Object.values(left).every(n => n === 0)
             && eve.house === null && eve.role === 'user' && !cara.houseInvitations.map(String).includes(String(solo))
-            && (await C.costs.countDocuments({ house: oid(TH) })) === 1;
-        check('H3', 'Confirmed: house and all its data deleted, account kept, other houses untouched', ok,
-            `${r.status} · left: ${JSON.stringify(left)} · eve house ${eve.house} role ${eve.role} · invite gone ${!cara.houseInvitations.map(String).includes(String(solo))}`);
+            && (await C.costs.countDocuments({ house: oid(TH) })) === 1 && incomeKept;
+        check('H3', 'Confirmed: house and its data deleted; account and incomes kept; other houses untouched', ok,
+            `${r.status} · left: ${JSON.stringify(left)} · income kept ${incomeKept} · eve house ${eve.house} role ${eve.role} · invite gone ${!cara.houseInvitations.map(String).includes(String(solo))}`);
     },
     async H4() {
         await soloHouse();
@@ -527,6 +529,53 @@ const CASES = {
         const r = await call(U.ben.token, 'GET', '/income/incomes?limit=10');
         const sees = JSON.stringify(r.data ?? '').includes('E4 pay');
         check('E4', 'They can still see their own income after leaving', r.ok && sees, `${r.status} ${r.message}; sees own income: ${sees}`);
+    },
+    // ---- I. income belongs to the person, not the house ----
+    async I1() {
+        must(await call(U.ben.token, 'POST', '/income/add', { name: 'I1 pay', amount: 500, date: today() }), 'add income');
+        const inc = await C.incomes.findOne({ name: 'I1 pay' });
+        check('I1', 'A new income has no house on it', inc && !('house' in inc), `fields: ${inc ? Object.keys(inc).join(', ') : 'missing'}`);
+    },
+    async I2() {
+        // Ben moves from Test House to Other House: his income comes with him, list and dashboard
+        must(await call(U.ben.token, 'POST', '/income/add', { name: 'I2 pay', amount: 500, date: today() }), 'add income');
+        must(await leave('ben'), 'ben leaves');
+        must(await call(U.dan.token, 'PUT', `/admin/invitation/${U.ben.id}`), 'dan invites ben');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        must(await call(U.ben.token, 'PUT', `/user/accept-invitation/${OH}`), 'ben joins other house');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const list = await call(U.ben.token, 'GET', '/income/incomes?limit=10');
+        const dash = await call(U.ben.token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`);
+        const sees = JSON.stringify(list.data ?? '').includes('I2 pay');
+        const dashIncome = dash.data?.summary?.income?.manual;
+        check('I2', 'Income follows them to their next house (list and dashboard)', list.ok && sees && dashIncome === 500, `list sees it: ${sees} · dashboard income: ${dashIncome}`);
+    },
+    async I3() {
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const add = await call(U.ben.token, 'POST', '/income/add', { name: 'I3 pay', amount: 120, date: today() });
+        const list = await call(U.ben.token, 'GET', '/income/incomes?limit=10');
+        check('I3', 'Someone with no house can add and see income', add.ok && JSON.stringify(list.data ?? '').includes('I3 pay'), `${add.status} ${add.message}`);
+    },
+    async I4() {
+        must(await call(U.ben.token, 'POST', '/income/add', { name: 'I4 pay', amount: 300, date: today() }), 'add income');
+        const id = (await C.incomes.findOne({ name: 'I4 pay' }))._id.toString();
+        const list = await call(U.cara.token, 'GET', '/income/incomes?limit=10');
+        const one = await call(U.cara.token, 'GET', `/income/income/${id}`);
+        const del = await call(U.cara.token, 'DELETE', `/income/delete/${id}`);
+        check('I4', "A housemate can't see, open or delete your income", !JSON.stringify(list.data ?? '').includes('I4 pay') && !one.ok && !del.ok && (await C.incomes.findOne({ name: 'I4 pay' })), `list hides it · open ${one.status} · delete ${del.status}`);
+    },
+    async I5() {
+        // edit and delete still keep the dashboard total right (they're counted on the person's own row)
+        must(await call(U.ben.token, 'POST', '/income/add', { name: 'I5 pay', amount: 200, date: today() }), 'add income');
+        const id = (await C.incomes.findOne({ name: 'I5 pay' }))._id.toString();
+        const dashOf = async () => (await call(U.ben.token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`)).data?.summary?.income?.manual;
+        const a = await dashOf();
+        must(await call(U.ben.token, 'PUT', `/income/edit/${id}`, { amount: 250 }), 'edit');
+        const b = await dashOf();
+        must(await call(U.ben.token, 'DELETE', `/income/delete/${id}`), 'delete');
+        const c = await dashOf();
+        check('I5', 'Dashboard income stays right through add, edit and delete', a === 200 && b === 250 && c === 0, `after add ${a} · edit ${b} · delete ${c}`);
     },
     async E5() {
         await addCost('ava', 'E5 groceries', 20, 'ava', ['ava', 'ben']);
@@ -596,6 +645,22 @@ if (process.argv.includes('--scenario-solo')) {
     await reset();
     await soloHouse();
     console.log('Solo scene ready. Sign in as', PEOPLE.eve.email);
+    await client.close();
+    process.exit(0);
+}
+
+// --scenario-income: Ben has an income, then leaves Test House (to check Income with no house)
+if (process.argv.includes('--scenario-income')) {
+    for (const [key, p] of Object.entries(PEOPLE)) {
+        const u = await C.users.findOne({ email: p.email });
+        U[key] = { id: u._id.toString(), token: (await call(null, 'POST', '/auth/login', { email: p.email, password: PASSWORD })).data.accessToken };
+    }
+    TH = (await C.houses.findOne({ name: 'Test House' }))._id.toString();
+    OH = (await C.houses.findOne({ name: 'Other House' }))._id.toString();
+    await reset();
+    must(await call(U.ben.token, 'POST', '/income/add', { name: 'Salary', amount: 1800, date: today() }), 'add income');
+    must(await leave('ben'), 'ben leaves');
+    console.log('Income scene ready. Sign in as', PEOPLE.ben.email);
     await client.close();
     process.exit(0);
 }
