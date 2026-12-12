@@ -981,17 +981,20 @@ export class UserAnalyticsService {
     monthEnd: DateTime,
     today: DateTime,
     tz: string,
-  ): Array<{ name: string; category: string; frequency: string; date: string; amount: number; amountCents: number; status: 'ran' | 'upcoming' }> {
+    shareCents: number = billing.amountCents,
+  ): Array<{ name: string; category: string; frequency: string; date: string; amount: number; amountCents: number; totalAmount: number; status: 'ran' | 'upcoming' }> {
     const results: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
 
+    // amount / amountCents are YOUR share (what the planner budgets for); totalAmount is the whole bill
     const addOcc = (dt: DateTime, status: 'ran' | 'upcoming') => {
       results.push({
         name: billing.name,
         category: billing.category,
         frequency: billing.frequency,
         date: this.toDayKey(dt),
-        amount: this.toDollars(billing.amountCents),
-        amountCents: billing.amountCents,
+        amount: this.toDollars(shareCents),
+        amountCents: shareCents,
+        totalAmount: this.toDollars(billing.amountCents),
         status,
       });
     };
@@ -1047,7 +1050,11 @@ export class UserAnalyticsService {
         .find({
           house: user.house,
           isActive: true,
-          $or: [{ endDate: null }, { endDate: { $gte: monthStart.toJSDate() } }],
+          // Only bills you're part of (same as the Bills page): ones you share in or pay for
+          $and: [
+            { $or: [{ endDate: null }, { endDate: { $gte: monthStart.toJSDate() } }] },
+            { $or: [{ sharedBy: new Types.ObjectId(user._id) }, { paidBy: new Types.ObjectId(user._id) }] },
+          ],
         })
         .lean(),
       this.analyticsModel
@@ -1070,7 +1077,11 @@ export class UserAnalyticsService {
     const upcoming: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
 
     for (const b of billings as any[]) {
-      const occs = this.getBillingOccurrencesThisMonth(b, monthStart, monthEnd, today, tz);
+      // Your share, as on the Bills page: split evenly between the people sharing it; nothing if you only pay it
+      const sharers = (b.sharedBy ?? []).map(String);
+      const shareCents = sharers.includes(String(user._id)) ? Math.round(b.amountCents / sharers.length) : 0;
+      if (shareCents <= 0) continue;
+      const occs = this.getBillingOccurrencesThisMonth(b, monthStart, monthEnd, today, tz, shareCents);
       for (const occ of occs) {
         if (occ.status === 'ran') ran.push(occ);
         else upcoming.push(occ);

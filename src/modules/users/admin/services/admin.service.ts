@@ -196,7 +196,7 @@ export class AdminService {
     }
 
     // remove user from house
-    async removeUser(userId: string, user: IUser) {
+    async removeUser(userId: string, user: IUser, confirmBills = false) {
 
         // Start a session
         const session = await this.connection.startSession();
@@ -239,6 +239,7 @@ export class AdminService {
                 memberId,
                 name: member.name,
                 session,
+                confirmBills,
             });
 
             // update user

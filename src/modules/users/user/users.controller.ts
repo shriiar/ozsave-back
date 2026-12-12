@@ -68,8 +68,10 @@ export class UsersController {
     @Roles(USER_ROLE.user)
     @ResponseMessage("Left house successfully")
     async leaveHouse(
-        @CurrentUser() user: IFullUser
+        @CurrentUser() user: IFullUser,
+        // true once they've agreed that bills they pay (shared with others) will be deleted
+        @Query('confirmBills') confirmBills?: string,
     ) {
-        return await this.usersService.leaveHouse(user);
+        return await this.usersService.leaveHouse(user, confirmBills === 'true');
     }
 }

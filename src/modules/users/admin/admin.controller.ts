@@ -71,9 +71,11 @@ export class AdminController {
     @ResponseMessage("User removed successfully")
     async removeUser(
         @Param('userId', ValidateMongoId) userId: string,
-        @CurrentUser() user: IFullUser
+        @CurrentUser() user: IFullUser,
+        // true once the admin has agreed that bills this member pays (shared with others) will be deleted
+        @Query('confirmBills') confirmBills?: string,
     ) {
-        return await this.adminService.removeUser(userId, user);
+        return await this.adminService.removeUser(userId, user, confirmBills === 'true');
     }
 
     // hand over control

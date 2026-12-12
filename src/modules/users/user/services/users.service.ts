@@ -216,7 +216,7 @@ async getProfile(user: IFullUser) {
 	}
 
 	// leave house
-	async leaveHouse(user: IUser) {
+	async leaveHouse(user: IUser, confirmBills = false) {
 
 		// Start a session
 		const session = await this.connection.startSession();
@@ -270,6 +270,7 @@ async getProfile(user: IFullUser) {
 				memberId: user._id,
 				name: null,
 				session,
+				confirmBills,
 			});
 
 			// update user

@@ -147,8 +147,15 @@ async function editCost(byKey, id, changes) {
         sharedBy: c.sharedBy.map(String), date: c.date.toISOString(), notes: c.notes ?? '', ...changes,
     });
 }
-const remove = (byKey, k) => call(U[byKey].token, 'PUT', `/admin/remove-user/${U[k].id}`);
-const leave = (k) => call(U[k].token, 'PUT', '/user/leave-house');
+// The dashboard's bills planner for this month, as the app gets it
+async function planner(k) {
+    const r = await call(U[k].token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`);
+    const bp = r.data?.billingSavingsPlanner ?? {};
+    const items = [...(bp.bills?.ran ?? []), ...(bp.bills?.upcoming ?? [])];
+    return { ok: r.ok, status: r.status, items, total: bp.totals?.total ?? null };
+}
+const remove = (byKey, k, confirm = false) => call(U[byKey].token, 'PUT', `/admin/remove-user/${U[k].id}${confirm ? '?confirmBills=true' : ''}`);
+const leave = (k, confirm = false) => call(U[k].token, 'PUT', `/user/leave-house${confirm ? '?confirmBills=true' : ''}`);
 const houseOf = async (k) => (await C.users.findOne({ _id: oid(U[k].id) })).house?.toString() ?? null;
 const membersOf = async (h = TH) => (await C.houses.findOne({ _id: oid(h) })).members.map(String);
 const has = (list, k) => list.includes(U[k].id);
@@ -339,14 +346,44 @@ const CASES = {
         check('D1b', 'Taken off running bill splits when they leave', r.ok && !bill.sharedBy.map(String).includes(U.ben.id), `${r.status} ${r.message}; sharedBy ${bill.sharedBy.length}`);
     },
     async D2() {
-        await addBill('ava', 'D2 internet', 'ben', ['ava', 'ben']);
-        const r = await remove('ava', 'ben');
-        check('D2', 'Blocked while they pay a running bill', !r.ok && (await houseOf('ben')) === TH, `${r.status} ${r.message}`);
+        // Ben pays a bill he shares with Ava: first ask, then on "yes" remove him and delete the bill
+        const id = await addBill('ava', 'D2 internet', 'ben', ['ava', 'ben']);
+        const ask = await remove('ava', 'ben');
+        const stillIn = (await houseOf('ben')) === TH && !!(await C.billings.findOne({ _id: oid(id) }));
+        const yes = await remove('ava', 'ben', true);
+        const gone = !(await C.billings.findOne({ _id: oid(id) }));
+        check('D2', 'Bill they pay, shared with others: asks first, then deletes it', ask.status === 409 && stillIn && yes.ok && gone && (await houseOf('ben')) === null,
+            `ask: ${ask.status} "${ask.message}" · yes: ${yes.status}; bill deleted: ${gone}`);
     },
     async D2b() {
-        await addBill('ava', 'D2b internet', 'ben', ['ava', 'ben']);
-        const r = await leave('ben');
-        check('D2b', "Can't leave while paying a running bill", !r.ok && (await houseOf('ben')) === TH, `${r.status} ${r.message}`);
+        const id = await addBill('ava', 'D2b internet', 'ben', ['ava', 'ben']);
+        const ask = await leave('ben');
+        const yes = await leave('ben', true);
+        const gone = !(await C.billings.findOne({ _id: oid(id) }));
+        check('D2b', 'Same when they leave on their own', ask.status === 409 && yes.ok && gone, `ask: ${ask.status} "${ask.message}" · yes: ${yes.status}; bill deleted: ${gone}`);
+    },
+    async D2c() {
+        // Ben's own bill (just him) plus one shared with Ava: only the shared one is named, both are deleted
+        const own = await addBill('ben', 'D2c gym', 'ben', ['ben']);
+        const sharedId = await addBill('ben', 'D2c netflix', 'ben', ['ava', 'ben']);
+        const ask = await remove('ava', 'ben');
+        const yes = await remove('ava', 'ben', true);
+        const left = await C.billings.countDocuments({ _id: { $in: [oid(own), oid(sharedId)] } });
+        check('D2c', "Their own bills aren't named, but are deleted too", ask.status === 409 && /netflix/.test(ask.message) && !/gym/.test(ask.message) && yes.ok && left === 0,
+            `ask: "${ask.message}" · bills left: ${left}`);
+    },
+    async D2d() {
+        // only a bill just for himself: nothing to ask about
+        const own = await addBill('ben', 'D2d gym', 'ben', ['ben']);
+        const r = await remove('ava', 'ben');
+        check('D2d', 'Only their own bills: no question, removed, bills deleted', r.ok && !(await C.billings.findOne({ _id: oid(own) })), `${r.status} ${r.message}`);
+    },
+    async D2e() {
+        // owing money is reported before the bill question
+        await addCost('ava', 'D2e groceries', 20, 'ava', ['ava', 'ben']);
+        await addBill('ava', 'D2e internet', 'ben', ['ava', 'ben']);
+        const r = await remove('ava', 'ben', true);
+        check('D2e', 'Money owing still blocks, even after saying yes to bills', !r.ok && r.status !== 409 && /settle up/.test(r.message) && (await houseOf('ben')) === TH, `${r.status} ${r.message}`);
     },
     async D3() {
         await addBill('ava', 'D3 gym', 'ava', ['ben']);
@@ -378,6 +415,22 @@ const CASES = {
         const shared = (cost?.sharedBy ?? []).map(String);
         check('D7', 'The bill run after removal splits without them', !!cost && !shared.includes(U.ben.id) && shared.length === 2,
             cost ? `new cost shared by ${shared.length}` : `no cost created (${out.slice(-160)})`);
+    },
+
+    // ---- P. the dashboard bills planner ----
+    async P1() {
+        // Ben pays Netflix ($30) shared with Ava; Cara has a bill just for herself ($50)
+        await addBill('ben', 'P1 netflix', 'ben', ['ava', 'ben']);
+        await addBill('cara', 'P1 gym', 'cara', ['cara']);
+        const p = await planner('ava');
+        const names = p.items.map(b => `${b.name} $${b.amount}`);
+        check('P1', "Planner shows only your bills, at your share", p.ok && names.join() === 'P1 netflix $15' && p.total === 15, `${p.status} items: ${names.join(', ') || 'none'} · total $${p.total}`);
+    },
+    async P2() {
+        await addBill('ben', 'P2 netflix', 'ben', ['ava', 'ben']);
+        must(await remove('ava', 'ben', true), 'remove ben');
+        const p = await planner('ava');
+        check('P2', 'After the payer leaves, their shared bill is gone from your planner', p.ok && p.items.length === 0 && p.total === 0, `items: ${p.items.map(b => b.name).join(', ') || 'none'}`);
     },
 
     // ---- E. what the person who left sees ----
@@ -458,7 +511,54 @@ function runBillJob() {
 
 /* ---------------- run ---------------- */
 
+// --rebills: same as --scenario-bills, but keeps the existing accounts (so the app stays signed in)
+if (process.argv.includes('--rebills')) {
+    for (const [key, p] of Object.entries(PEOPLE)) {
+        const u = await C.users.findOne({ email: p.email });
+        U[key] = { id: u._id.toString(), token: (await call(null, 'POST', '/auth/login', { email: p.email, password: PASSWORD })).data.accessToken };
+    }
+    TH = (await C.houses.findOne({ name: 'Test House' }))._id.toString();
+    OH = (await C.houses.findOne({ name: 'Other House' }))._id.toString();
+    await reset();
+    await addBill('ben', 'Netflix', 'ben', ['ava', 'ben']);
+    await addBill('ben', 'Gym', 'ben', ['ben']);
+    console.log('Bills scene rebuilt');
+    await client.close();
+    process.exit(0);
+}
+
+if (process.argv.includes('--settle-ben')) {
+    // log in as the existing Ben and pay Ava what he owes
+    const ben = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+    const ava = await C.users.findOne({ email: PEOPLE.ava.email });
+    const r = await call(ben, 'POST', '/settlement/add', { amount: 10, payTo: ava._id.toString() });
+    console.log('settle:', r.status, r.message);
+    await client.close();
+    process.exit(0);
+}
+
 await seed();
+
+// --scenario-bills: Ben pays Netflix ($30) shared with Ava, and has a gym bill just for himself.
+if (process.argv.includes('--scenario-bills')) {
+    await reset();
+    await addBill('ben', 'Netflix', 'ben', ['ava', 'ben']);
+    await addBill('ben', 'Gym', 'ben', ['ben']);
+    console.log('Scenario ready: sign in as Ava and remove Ben');
+    await client.close();
+    process.exit(0);
+}
+
+// --scenario-leave: Ben owes Ava $10, and a $30 Internet bill is split by Ava, Ben and Cara.
+// Sign in as Ben to try leaving; settle with `--settle-ben` (run against the same data, no reseed).
+if (process.argv.includes('--scenario-leave')) {
+    await reset();
+    await addCost('ava', 'Groceries', 20, 'ava', ['ava', 'ben']);
+    await addBill('ava', 'Internet', 'ava', ['ava', 'ben', 'cara']);
+    console.log('Scenario ready: ben owes ava', await owes('ben', 'ava'), 'c');
+    await client.close();
+    process.exit(0);
+}
 
 // --scenario: leave the database in a state to look at in the app (sign in as Ava), then stop
 if (process.argv.includes('--scenario')) {
