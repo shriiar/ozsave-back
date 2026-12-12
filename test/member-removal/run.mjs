@@ -159,6 +159,21 @@ const leave = (k, confirm = false) => call(U[k].token, 'PUT', `/user/leave-house
 const houseOf = async (k) => (await C.users.findOne({ _id: oid(U[k].id) })).house?.toString() ?? null;
 const membersOf = async (h = TH) => (await C.houses.findOne({ _id: oid(h) })).members.map(String);
 const has = (list, k) => list.includes(U[k].id);
+// Eve leaves Other House and starts "Solo House" with a cost, an income, a bill and a pending invite (to Cara)
+async function soloHouse() {
+    must(await leave('eve'), 'eve leaves');
+    const relogin = await call(null, 'POST', '/auth/login', { email: PEOPLE.eve.email, password: PASSWORD });
+    U.eve.token = relogin.data.accessToken;
+    must(await call(U.eve.token, 'POST', '/house/create', { name: 'Solo House' }), 'create Solo House');
+    const solo = (await C.users.findOne({ _id: oid(U.eve.id) })).house;
+    const relogin2 = await call(null, 'POST', '/auth/login', { email: PEOPLE.eve.email, password: PASSWORD });
+    U.eve.token = relogin2.data.accessToken;
+    await addCost('eve', 'Solo groceries', 40, 'eve', ['eve']);
+    must(await call(U.eve.token, 'POST', '/income/add', { name: 'Solo pay', amount: 500, date: today() }), 'solo income');
+    await addBill('eve', 'Solo gym', 'eve', ['eve']);
+    await C.users.updateOne({ _id: oid(U.cara.id) }, { $push: { houseInvitations: solo } });
+    return solo;
+}
 
 /* ---------------- the cases ---------------- */
 
@@ -435,6 +450,44 @@ const CASES = {
             cost ? `new cost shared by ${shared.length}` : `no cost created (${out.slice(-160)})`);
     },
 
+    // ---- H. an admin alone in a house leaves: the house is deleted ----
+    async H1() {
+        const r = await call(U.ava.token, 'PUT', '/admin/leave-and-delete-house?confirm=true');
+        check('H1', 'Admin with other members: refused, make someone else admin first', !r.ok && /someone else the admin/.test(r.message) && (await C.houses.findOne({ _id: oid(TH) })) && (await houseOf('ava')) === TH, `${r.status} "${r.message}"`);
+    },
+    async H2() {
+        const solo = await soloHouse();
+        const r = await call(U.eve.token, 'PUT', '/admin/leave-and-delete-house');
+        check('H2', 'Alone, not confirmed yet: asks first (409), nothing deleted', r.status === 409 && /only member/.test(r.message) && (await C.houses.findOne({ _id: solo })) && (await C.costs.countDocuments({ house: solo })) === 1, `${r.status} "${r.message}"`);
+    },
+    async H3() {
+        const solo = await soloHouse();
+        const keep = await addCost('ava', 'H3 test house cost', 30, 'ava', ['ava', 'ben']);
+        const r = await call(U.eve.token, 'PUT', '/admin/leave-and-delete-house?confirm=true');
+        const left = {};
+        for (const c of ['costs', 'incomes', 'billings', 'balances', 'settlements', 'analytics', 'useranalytics']) left[c] = await db.collection(c).countDocuments({ house: solo });
+        const eve = await C.users.findOne({ _id: oid(U.eve.id) });
+        const cara = await C.users.findOne({ _id: oid(U.cara.id) });
+        const ok = r.ok && !(await C.houses.findOne({ _id: solo })) && Object.values(left).every(n => n === 0)
+            && eve.house === null && eve.role === 'user' && !cara.houseInvitations.map(String).includes(String(solo))
+            && (await C.costs.countDocuments({ house: oid(TH) })) === 1;
+        check('H3', 'Confirmed: house and all its data deleted, account kept, other houses untouched', ok,
+            `${r.status} · left: ${JSON.stringify(left)} · eve house ${eve.house} role ${eve.role} · invite gone ${!cara.houseInvitations.map(String).includes(String(solo))}`);
+    },
+    async H4() {
+        await soloHouse();
+        must(await call(U.eve.token, 'PUT', '/admin/leave-and-delete-house?confirm=true'), 'delete solo');
+        const relogin = await call(null, 'POST', '/auth/login', { email: PEOPLE.eve.email, password: PASSWORD });
+        const r = await call(relogin.data.accessToken, 'POST', '/house/create', { name: 'Eve New House' });
+        const fresh = await C.houses.findOne({ name: 'Eve New House' });
+        check('H4', 'They can start a new house afterwards', r.ok && fresh, `${r.status} ${r.message}`);
+        if (fresh) await C.houses.deleteOne({ _id: fresh._id });
+    },
+    async H5() {
+        const r = await call(U.ben.token, 'PUT', '/admin/leave-and-delete-house?confirm=true');
+        check('H5', "A member (not admin) can't use it", !r.ok && (await C.houses.findOne({ _id: oid(TH) })), `${r.status} ${r.message}`);
+    },
+
     // ---- P. the dashboard bills planner ----
     async P1() {
         // Ben pays Netflix ($30) shared with Ava; Cara has a bill just for herself ($50)
@@ -530,6 +583,22 @@ function runBillJob() {
 }
 
 /* ---------------- run ---------------- */
+
+// --scenario-solo: Eve alone in "Solo House" with a cost, income and bill (for the delete-house pop-up)
+if (process.argv.includes('--scenario-solo')) {
+    for (const [key, p] of Object.entries(PEOPLE)) {
+        const u = await C.users.findOne({ email: p.email });
+        U[key] = { id: u._id.toString(), token: (await call(null, 'POST', '/auth/login', { email: p.email, password: PASSWORD })).data.accessToken };
+    }
+    TH = (await C.houses.findOne({ name: 'Test House' }))._id.toString();
+    OH = (await C.houses.findOne({ name: 'Other House' }))._id.toString();
+    await C.houses.deleteMany({ name: { $nin: ['Test House', 'Other House'] } });
+    await reset();
+    await soloHouse();
+    console.log('Solo scene ready. Sign in as', PEOPLE.eve.email);
+    await client.close();
+    process.exit(0);
+}
 
 // --rebills: same as --scenario-bills, but keeps the existing accounts (so the app stays signed in)
 if (process.argv.includes('--rebills')) {

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
 import { House } from 'src/modules/house/house.model';
@@ -406,6 +406,56 @@ export class AdminService {
 
         } finally {
             await client.close();
+        }
+    }
+
+    /**
+     * The admin leaves a house they're alone in. With nobody to hand it to, the house goes, along with
+     * everything filed under it (costs, incomes, bills, payments, balances, stats). Their account stays;
+     * they land on the "no house" screen and can start or join another.
+     * Without `confirm` this throws 409 saying what will be deleted, so the app can ask first.
+     * With other members it refuses: make someone else the admin first.
+     */
+    async leaveAndDeleteHouse(user: IUser, confirm = false) {
+        if (!user.house) throw new Error("You're not in a house.");
+        const houseId = new Types.ObjectId(user.house);
+        const me = new Types.ObjectId(user._id);
+
+        const house = await this.houseModel.findById(houseId).lean();
+        if (!house || !house.admin?.equals(me)) throw new Error("Invalid request");
+        const others = (house.members ?? []).filter((m) => !m.equals(me));
+        if (others.length) {
+            throw new Error("Make someone else the admin first. Then you can leave.");
+        }
+
+        // Everything filed under this house, from every model that has a `house` field
+        const models = Object.values(this.connection.models).filter(
+            (m) => m.modelName !== User.name && m.modelName !== House.name && m.schema.path('house'),
+        );
+
+        if (!confirm) {
+            throw new ConflictException(
+                `You're the only member of ${house.name}. Leaving deletes the house and everything in it: ` +
+                `all its costs, incomes, bills and payments. This can't be undone.`,
+            );
+        }
+
+        const session = await this.connection.startSession();
+        try {
+            session.startTransaction();
+            for (const m of models) {
+                await m.deleteMany({ house: houseId }, { session });
+            }
+            // nobody can accept an invite to a house that's gone
+            await this.userModel.updateMany({ houseInvitations: houseId }, { $pull: { houseInvitations: houseId } }, { session });
+            await this.userModel.updateOne({ _id: me }, { $set: { house: null, role: 'user' } }, { session });
+            await this.houseModel.deleteOne({ _id: houseId }, { session });
+            await session.commitTransaction();
+        } catch (error) {
+            await session.abortTransaction();
+            throw error;
+        } finally {
+            session.endSession();
         }
     }
 }

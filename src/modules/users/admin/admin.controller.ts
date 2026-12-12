@@ -78,6 +78,19 @@ export class AdminController {
         return await this.adminService.removeUser(userId, user, confirmBills === 'true');
     }
 
+    // the admin leaves while they're the only member: the house and everything in it is deleted
+    @Put('leave-and-delete-house')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.admin)
+    @ResponseMessage("House deleted")
+    async leaveAndDeleteHouse(
+        @CurrentUser() user: IFullUser,
+        // true once they've agreed the house and all its costs, incomes and bills will be deleted
+        @Query('confirm') confirm?: string,
+    ) {
+        return await this.adminService.leaveAndDeleteHouse(user, confirm === 'true');
+    }
+
     // hand over control
     @Put('handover-control/:userId')
     @UseGuards(RolesGuard)
