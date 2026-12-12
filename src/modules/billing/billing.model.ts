@@ -122,8 +122,10 @@ export class Billing {
   @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
   updatedBy: Types.ObjectId;
 
-  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'House', required: true })
-  house: Types.ObjectId;
+  // Same rule as a cost: only a bill shared with someone else belongs to a house. A bill only for the person
+  // who pays it is personal (house null) and follows them between houses.
+  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'House', required: false, default: null })
+  house: Types.ObjectId | null;
 
   createdAt: Date;
   updatedAt: Date;

@@ -383,15 +383,16 @@ const CASES = {
             `ask: ${ask.status} "${ask.message}" · yes: ${yes.status}`);
     },
     async D2c() {
-        // Ben's own bill (just him) plus one shared with Ava: only the shared one is named; own one deleted
+        // Ben's own bill (just him) plus one shared with Ava: only the shared one is named; his own one goes with him
         const own = await addBill('ben', 'D2c gym', 'ben', ['ben']);
         const sharedId = await addBill('ben', 'D2c netflix', 'ben', ['ava', 'ben']);
         const ask = await remove('ava', 'ben');
         const yes = await remove('ava', 'ben', true);
-        const gymGone = !(await C.billings.findOne({ _id: oid(own) }));
+        const gym = await C.billings.findOne({ _id: oid(own) });
+        const gymKept = !!gym && gym.house === null && gym.paidBy.toString() === U.ben.id;
         const netflix = await C.billings.findOne({ _id: oid(sharedId) });
-        check('D2c', "Their own bills aren't named and are deleted; shared ones move", ask.status === 409 && /netflix/.test(ask.message) && !/gym/.test(ask.message) && yes.ok && gymGone && netflix?.paidBy.toString() === U.ava.id,
-            `ask: "${ask.message}" · gym deleted: ${gymGone} · netflix now paid by Ava: ${netflix?.paidBy.toString() === U.ava.id}`);
+        check('D2c', "Their own bills aren't named and stay theirs; shared ones move", ask.status === 409 && /netflix/.test(ask.message) && !/gym/.test(ask.message) && yes.ok && gymKept && netflix?.paidBy.toString() === U.ava.id,
+            `ask: "${ask.message}" · gym kept as Ben's: ${gymKept} · netflix now paid by Ava: ${netflix?.paidBy.toString() === U.ava.id}`);
     },
     async D2f() {
         // "Whoever comes first": shared by Ben, Cara, Ava in that order -> Cara
@@ -411,7 +412,8 @@ const CASES = {
         // only a bill just for himself: nothing to ask about
         const own = await addBill('ben', 'D2d gym', 'ben', ['ben']);
         const r = await remove('ava', 'ben');
-        check('D2d', 'Only their own bills: no question, removed, those bills deleted', r.ok && !(await C.billings.findOne({ _id: oid(own) })), `${r.status} ${r.message}`);
+        const gym = await C.billings.findOne({ _id: oid(own) });
+        check('D2d', 'Only their own bills: no question, removed, those bills stay theirs', r.ok && gym && gym.house === null, `${r.status} ${r.message} · gym house ${gym?.house}`);
     },
     async D2e() {
         // owing money is reported before the bill question
@@ -460,7 +462,7 @@ const CASES = {
     async H2() {
         const solo = await soloHouse();
         const r = await call(U.eve.token, 'PUT', '/admin/leave-and-delete-house');
-        check('H2', 'Alone, not confirmed yet: asks first (409), nothing deleted', r.status === 409 && /only member/.test(r.message) && (await C.houses.findOne({ _id: solo })) && (await C.billings.countDocuments({ house: solo })) === 1, `${r.status} "${r.message}"`);
+        check('H2', 'Alone, not confirmed yet: asks first (409), nothing deleted', r.status === 409 && /only member/.test(r.message) && (await C.houses.findOne({ _id: solo })) && (await houseOf('eve')) === String(solo), `${r.status} "${r.message}"`);
     },
     async H3() {
         const solo = await soloHouse();
@@ -469,14 +471,15 @@ const CASES = {
         const left = {};
         for (const c of ['costs', 'billings', 'balances', 'settlements', 'analytics', 'useranalytics']) left[c] = await db.collection(c).countDocuments({ house: solo });
         const incomeKept = !!(await C.incomes.findOne({ name: 'Solo pay' }));
-        const costKept = !!(await C.costs.findOne({ name: 'Solo groceries', house: null })); // personal: not the house's
+        const costKept = !!(await C.costs.findOne({ name: 'Solo groceries', house: null })) // personal: not the house's
+            && !!(await C.billings.findOne({ name: 'Solo gym', house: null }));
         const eve = await C.users.findOne({ _id: oid(U.eve.id) });
         const cara = await C.users.findOne({ _id: oid(U.cara.id) });
         const ok = r.ok && !(await C.houses.findOne({ _id: solo })) && Object.values(left).every(n => n === 0)
             && eve.house === null && eve.role === 'user' && !cara.houseInvitations.map(String).includes(String(solo))
             && (await C.costs.countDocuments({ house: oid(TH) })) === 1 && incomeKept && costKept;
-        check('H3', 'Confirmed: house and its data deleted; account, incomes and personal costs kept; other houses untouched', ok,
-            `${r.status} · left: ${JSON.stringify(left)} · income kept ${incomeKept} · personal cost kept ${costKept} · eve house ${eve.house} role ${eve.role} · invite gone ${!cara.houseInvitations.map(String).includes(String(solo))}`);
+        check('H3', 'Confirmed: house and its data deleted; account, incomes and personal costs and bills kept; other houses untouched', ok,
+            `${r.status} · left: ${JSON.stringify(left)} · income kept ${incomeKept} · personal cost and bill kept ${costKept} · eve house ${eve.house} role ${eve.role} · invite gone ${!cara.houseInvitations.map(String).includes(String(solo))}`);
     },
     async H4() {
         await soloHouse();
@@ -720,6 +723,101 @@ const CASES = {
         check('S10', 'Bill job: a bill only for its payer makes a personal cost, a shared one a house cost', gym && gym.house === null && wifi && String(wifi.house) === TH && dash.data?.summary?.cost === 30,
             gym && wifi ? `gym house ${gym.house} · wifi house ${wifi.house} · ben dashboard cost ${dash.data?.summary?.cost}` : `missing cost (${out.slice(-160)})`);
     },
+    // ---- B. personal bills: same rule as costs ----
+    async PB1() {
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const add = await call(U.ben.token, 'POST', '/billing/add', { name: 'PB1 phone', amount: 40, category: 'utilities', frequency: 'monthly', startDate: new Date(Date.now() + 5 * 864e5).toISOString() });
+        const b = await C.billings.findOne({ name: 'PB1 phone' });
+        const list = await call(U.ben.token, 'GET', '/billing/billings?limit=10');
+        const p = await planner('ben');
+        const ok = add.ok && b && b.house === null && b.paidBy.toString() === U.ben.id && b.sharedBy.map(String).join() === U.ben.id
+            && JSON.stringify(list.data ?? '').includes('PB1 phone') && p.ok && p.items.some(i => i.name === 'PB1 phone');
+        check('PB1', 'No house: adding a bill works, it is yours, listed and in the planner', ok, `${add.status} ${add.message} · house ${b?.house} · list ${list.status} · planner ${p.items.map(i => i.name).join(',')}`);
+    },
+    async PB2() {
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const r = await call(U.ben.token, 'POST', '/billing/add', { name: 'PB2 wifi', amount: 40, category: 'utilities', frequency: 'monthly', startDate: new Date(Date.now() + 5 * 864e5).toISOString(), paidBy: U.ben.id, sharedBy: [U.ben.id, U.ava.id] });
+        check('PB2', 'No house: sharing a bill is refused with a clear message', !r.ok && /join a house/i.test(r.message) && !(await C.billings.findOne({ name: 'PB2 wifi' })), `${r.status} "${r.message}"`);
+    },
+    async PB3() {
+        const id = await addBill('ava', 'PB3 gym', 'ava', ['ava']);
+        const b = await C.billings.findOne({ _id: oid(id) });
+        const list = await call(U.ben.token, 'GET', '/billing/billings?limit=50');
+        const one = await call(U.ben.token, 'GET', `/billing/billing/${id}`);
+        const edit = await call(U.ben.token, 'PUT', `/billing/edit/${id}`, { name: 'PB3 hacked' });
+        const del = await call(U.ben.token, 'DELETE', `/billing/delete/${id}`);
+        const mine = await call(U.ava.token, 'GET', `/billing/billing/${id}`);
+        const ok = b.house === null && !JSON.stringify(list.data ?? '').includes('PB3') && !one.ok && !edit.ok && !del.ok && (await C.billings.findOne({ _id: oid(id), name: 'PB3 gym' })) && mine.ok;
+        check('PB3', "In a house, a bill only for yourself is personal: housemates can't see, open, edit or delete it", ok,
+            `house ${b.house} · open ${one.status} · edit ${edit.status} · delete ${del.status} · owner opens ${mine.status}`);
+    },
+    async PB4() {
+        const id = await addBill('ben', 'PB4 gym', 'ben', ['ben']);
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const alone = await call(U.ben.token, 'GET', '/billing/billings?limit=10');
+        must(await call(U.dan.token, 'PUT', `/admin/invitation/${U.ben.id}`), 'dan invites ben');
+        must(await call(U.ben.token, 'PUT', `/user/accept-invitation/${OH}`), 'ben joins other house');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        const there = await call(U.ben.token, 'GET', '/billing/billings?limit=10');
+        const ok = JSON.stringify(alone.data ?? '').includes('PB4 gym') && JSON.stringify(there.data ?? '').includes('PB4 gym') && (await C.billings.findOne({ _id: oid(id) })).house === null;
+        check('PB4', 'A personal bill follows you: with no house and in the next house', ok, `alone ${alone.status} · next house ${there.status}`);
+    },
+    async PB5() {
+        const id = await addBill('ava', 'PB5 netflix', 'ava', ['ava']);
+        const share = await call(U.ava.token, 'PUT', `/billing/edit/${id}`, { sharedBy: [U.ava.id, U.cara.id] });
+        const shared = await C.billings.findOne({ _id: oid(id) });
+        const caraSees = JSON.stringify((await call(U.cara.token, 'GET', '/billing/billings?limit=10')).data ?? '').includes('PB5 netflix');
+        const back = await call(U.ava.token, 'PUT', `/billing/edit/${id}`, { sharedBy: [U.ava.id] });
+        const solo = await C.billings.findOne({ _id: oid(id) });
+        check('PB5', 'Sharing a personal bill makes it a house bill; back to just you makes it personal again', share.ok && String(shared.house) === TH && caraSees && back.ok && solo.house === null,
+            `share ${share.status} ${share.message} · house ${shared.house} · cara sees ${caraSees} · back ${back.status} · house ${solo.house}`);
+    },
+    async PB6() {
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        must(await call(U.ben.token, 'POST', '/billing/add', { name: 'PB6 phone', amount: 40, category: 'utilities', frequency: 'monthly', startDate: new Date(Date.now() + 5 * 864e5).toISOString() }), 'add');
+        const id = (await C.billings.findOne({ name: 'PB6 phone' }))._id.toString();
+        const one = await call(U.ben.token, 'GET', `/billing/billing/${id}`);
+        const edit = await call(U.ben.token, 'PUT', `/billing/edit/${id}`, { name: 'PB6 mobile', amount: 45 });
+        const shareTry = await call(U.ben.token, 'PUT', `/billing/edit/${id}`, { sharedBy: [U.ben.id, U.ava.id] });
+        const after = await C.billings.findOne({ _id: oid(id) });
+        const del = await call(U.ben.token, 'DELETE', `/billing/delete/${id}`);
+        const ok = one.ok && edit.ok && after.name === 'PB6 mobile' && after.amountCents === 4500 && !shareTry.ok && /join a house/i.test(shareTry.message) && del.ok && !(await C.billings.findOne({ _id: oid(id) }));
+        check('PB6', 'No house: open, edit and delete your bill; sharing it is refused', ok, `open ${one.status} · edit ${edit.status} ${edit.message} · share ${shareTry.status} "${shareTry.message}" · delete ${del.status}`);
+    },
+    async PB7() {
+        // Ava pays Internet shared with Ben; Ben leaves: it's left with only Ava, so it becomes hers
+        const id = await addBill('ava', 'PB7 internet', 'ava', ['ava', 'ben']);
+        must(await leave('ben'), 'ben leaves');
+        const b = await C.billings.findOne({ _id: oid(id) });
+        check('PB7', 'A bill left with only its payer after someone leaves becomes the payer\'s own', b.house === null && b.sharedBy.map(String).join() === U.ava.id, `house ${b.house} · shared by ${b.sharedBy.length}`);
+    },
+    async PB8() {
+        // the job runs a personal bill of someone with no house: personal cost, no crash
+        must(await leave('ben'), 'ben leaves');
+        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        must(await call(U.ben.token, 'POST', '/billing/add', { name: 'PB8 phone', amount: 40, category: 'utilities', frequency: 'monthly', startDate: new Date().toISOString() }), 'add');
+        await C.costs.deleteMany({ name: 'PB8 phone' });
+        await C.billings.updateOne({ name: 'PB8 phone' }, { $set: { nextRunAt: new Date(), lastRunAt: null } });
+        const out = runBillJob();
+        const cost = await C.costs.findOne({ name: 'PB8 phone' });
+        const dash = await call(U.ben.token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`);
+        check('PB8', 'Bill job: a personal bill with no house makes a personal cost', cost && cost.house === null && dash.data?.summary?.cost === 40, cost ? `cost house ${cost.house} · dashboard ${dash.data?.summary?.cost}` : `no cost (${out.slice(-200)})`);
+    },
+    async PB9() {
+        // the move script also moves old solo bills
+        const id = await addBill('ava', 'PB9 old gym', 'ava', ['ava']);
+        await C.billings.updateOne({ _id: oid(id) }, { $set: { house: oid(TH) } });
+        const shared = await addBill('ava', 'PB9 shared', 'ava', ['ava', 'ben']);
+        const out = execFileSync('npx', ['ts-node', '-r', 'tsconfig-paths/register', 'src/scripts/move-solo-to-person.ts'],
+            { cwd: ROOT, env: { ...process.env, NODE_ENV: 'stg', DATABASE_NAME: DB_NAME }, encoding: 'utf8', timeout: 120000 });
+        const b = await C.billings.findOne({ _id: oid(id) });
+        const s2 = await C.billings.findOne({ _id: oid(shared) });
+        check('PB9', 'Move script: old solo bills become personal, shared ones stay', b.house === null && String(s2.house) === TH && /Moved 1 bill/.test(out), `gym house ${b.house} · shared house ${s2.house}`);
+    },
     async S9() {
         // the move script on old data: a cost only for its payer, filed under the house, counted on the house row
         const id = await addCost('ava', 'S9 old solo', 33, 'ava', ['ava']);
@@ -732,7 +830,7 @@ const CASES = {
         await ua.updateOne({ user: oid(U.ava.id), house: oid(TH), dayKey }, { $inc: { 'totals.cost.amountCents': 3300, 'totals.cost.count': 1, 'costByCategory.groceries': 3300 } });
         const dashOf = async () => (await call(U.ava.token, 'GET', `/dashboard/period?range=7d&anchor=${dayKey}`)).data?.summary?.cost;
         const before = await dashOf();
-        const run = () => execFileSync('npx', ['ts-node', '-r', 'tsconfig-paths/register', 'src/scripts/move-solo-costs-to-person.ts'],
+        const run = () => execFileSync('npx', ['ts-node', '-r', 'tsconfig-paths/register', 'src/scripts/move-solo-to-person.ts'],
             { cwd: ROOT, env: { ...process.env, NODE_ENV: 'stg', DATABASE_NAME: DB_NAME }, encoding: 'utf8', timeout: 120000 });
         const out1 = run();
         const out2 = run();

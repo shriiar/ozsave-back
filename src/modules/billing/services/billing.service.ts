@@ -19,6 +19,21 @@ type BillingCursorPayload = {
     sortOrder: 1 | -1
 }
 
+// Same rule as costs: a bill with only one person on it (they pay and only they share it) is personal, with
+// no house. Only a bill shared with someone else belongs to a house.
+const isPersonal = (paidBy: Types.ObjectId, sharedBy: Types.ObjectId[]) =>
+    sharedBy.length === 1 && sharedBy[0].equals(paidBy);
+
+// The bills a user can see: their house's bills, plus their own personal bills
+const billScope = (user: IUser) => ({
+    $or: [
+        ...(user.house ? [{ house: new Types.ObjectId(user.house) }] : []),
+        { house: null, paidBy: new Types.ObjectId(user._id) },
+    ],
+});
+
+const NEED_HOUSE = 'Join a house to share bills with others.';
+
 @Injectable()
 export class BillingService {
 
@@ -98,10 +113,10 @@ export class BillingService {
             searchCond.push({ isActive: bool });
         }
 
+        searchCond.push(billScope(user));
         const matchStage = {
             $match: {
                 ...(searchCond.length && { $and: searchCond }),
-                house: new Types.ObjectId(user.house),
             },
         };
 
@@ -225,9 +240,7 @@ export class BillingService {
 
         const searchCond: any[] = [];
 
-        searchCond.push({
-            house: new Types.ObjectId(user.house),
-        });
+        searchCond.push(billScope(user));
 
         if (frequency) searchCond.push({ frequency });
         if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
@@ -350,10 +363,7 @@ export class BillingService {
 
     async getSingleBilling(billingId: string, user: IUser) {
         const billing = await this.billingModel
-            .findOne({
-                _id: new Types.ObjectId(billingId),
-                house: new Types.ObjectId(user.house),
-            })
+            .findOne({ _id: new Types.ObjectId(billingId), ...billScope(user) })
             .populate('paidBy', 'name email')
             .populate('addedBy', 'name email')
             .populate('updatedBy', 'name email')
@@ -596,24 +606,30 @@ export class BillingService {
         try {
             session.startTransaction();
 
-            const houseId = new Types.ObjectId(user.house);
             const currentUserId = new Types.ObjectId(user._id);
-            const paidById = new Types.ObjectId(body.paidBy);
-            const sharedByIds = body.sharedBy.map((id) => new Types.ObjectId(id));
+            // Left out = only you
+            const paidById = body.paidBy ? new Types.ObjectId(body.paidBy) : currentUserId;
+            const sharedByIds = body.sharedBy?.length ? body.sharedBy.map((id) => new Types.ObjectId(id)) : [paidById];
+            const personal = isPersonal(paidById, sharedByIds);
 
-            // 1) validate everyone is in this house
-            const houseOk = await this.houseModel
-                .exists({
-                    _id: houseId,
-                    members: { $all: [currentUserId, paidById, ...sharedByIds] },
-                })
-                .session(session);
+            // 1) validate everyone is in this house (no house: it must be just yours)
+            if (!user.house) {
+                if (!personal || !paidById.equals(currentUserId)) throw new Error(NEED_HOUSE);
+            } else {
+                const houseOk = await this.houseModel
+                    .exists({
+                        _id: new Types.ObjectId(user.house),
+                        members: { $all: [currentUserId, paidById, ...sharedByIds] },
+                    })
+                    .session(session);
 
-            if (!houseOk) {
-                throw new Error(
-                    "Someone on this isn't in the house any more. Refresh and try again.",
-                );
+                if (!houseOk) {
+                    throw new Error(
+                        "Someone on this isn't in the house any more. Refresh and try again.",
+                    );
+                }
             }
+            const houseId = personal ? null : new Types.ObjectId(user.house);
 
             // 2) dollars -> cents
             const amountCents = toCents(body.amount);
@@ -739,15 +755,11 @@ export class BillingService {
         try {
             session.startTransaction();
 
-            const houseId = new Types.ObjectId(user.house);
             const currentUserId = new Types.ObjectId(user._id);
 
-            // 1) load billing scoped to this house
+            // 1) load a bill of this house, or one of your personal bills
             const billing = await this.billingModel
-                .findOne({
-                    _id: new Types.ObjectId(billingId),
-                    house: houseId,
-                })
+                .findOne({ _id: new Types.ObjectId(billingId), ...billScope(user) })
                 .session(session);
 
             if (!billing) {
@@ -769,18 +781,25 @@ export class BillingService {
             );
             const newcomers = [targetPaidBy, ...targetSharedBy].filter((id) => !alreadyOn.has(id.toString()));
 
-            const houseOk = await this.houseModel
-                .exists({
-                    _id: houseId,
-                    members: { $all: [currentUserId, ...newcomers] },
-                })
-                .session(session);
+            // Sharing it with someone else makes it a house bill; down to one person makes it personal
+            const nextPersonal = isPersonal(targetPaidBy, targetSharedBy);
+            if (!user.house) {
+                if (!nextPersonal || !targetPaidBy.equals(currentUserId)) throw new Error(NEED_HOUSE);
+            } else {
+                const houseOk = await this.houseModel
+                    .exists({
+                        _id: new Types.ObjectId(user.house),
+                        members: { $all: [currentUserId, ...newcomers] },
+                    })
+                    .session(session);
 
-            if (!houseOk) {
-                throw new Error(
-                    "Someone on this isn't in the house any more. Refresh and try again.",
-                );
+                if (!houseOk) {
+                    throw new Error(
+                        "Someone on this isn't in the house any more. Refresh and try again.",
+                    );
+                }
             }
+            const nextHouse = nextPersonal ? null : new Types.ObjectId(user.house);
 
             const sanitizedBody: EditBillingDto = { ...body };
             delete (sanitizedBody as any).startDate;
@@ -860,6 +879,7 @@ export class BillingService {
 
             // 8) apply updates
             Object.assign(billing, updateDto, {
+                house: nextHouse,
                 updatedBy: currentUserId,
                 updatedAt: new Date(),
             });
@@ -877,11 +897,9 @@ export class BillingService {
     }
 
     async deleteBilling(billingId: string, user: IUser) {
-        const houseId = new Types.ObjectId(user.house);
-
         const deleted = await this.billingModel.findOneAndDelete({
             _id: new Types.ObjectId(billingId),
-            house: houseId,
+            ...billScope(user),
         });
 
         if (!deleted) {

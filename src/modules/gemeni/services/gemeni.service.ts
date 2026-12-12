@@ -571,7 +571,7 @@ export class GemeniService {
     ): Promise<number> {
         const docs = await this.billingModel
             .find({
-                house: houseId,
+                house: { $in: [houseId, null] }, // house bills + personal bills
                 paidBy: userId,
                 isActive: true,
                 nextRunAt: { $gte: start, $lt: end },

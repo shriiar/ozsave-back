@@ -1070,7 +1070,7 @@ export class UserAnalyticsService {
     const [billings, analyticsDocs] = await Promise.all([
       this.billingModel
         .find({
-          house: user.house,
+          house: { $in: [user.house ?? null, null] }, // house bills + your personal bills (filtered to you below)
           isActive: true,
           // Only bills you're part of (same as the Bills page): ones you share in or pay for
           $and: [

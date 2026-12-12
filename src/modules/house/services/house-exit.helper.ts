@@ -32,8 +32,8 @@ export function runningBillsFilter(houseId: Types.ObjectId) {
  *  3. Bills they pay that others share: without `confirmBills` this throws 409 saying who each bill moves
  *     to (the first other person sharing it), so the app can ask and retry. Bills just for themselves
  *     aren't mentioned: they're nobody else's business.
- * Then each shared bill gets its new payer, bills just for them are deleted, and they're taken off the split
- * of running bills others pay. Past costs keep them by name; their balance is zero, so nothing is owed.
+ * Then each shared bill gets its new payer, bills just for them go with them (personal, no house), and they're
+ * taken off the split of running bills others pay; a bill left with only its payer becomes that payer's own. Past costs keep them by name; their balance is zero, so nothing is owed.
  */
 export async function prepareMemberExit({ balanceModel, billingModel, houseId, memberId, name, session, confirmBills }: ExitArgs) {
     const house = new mongoose.Types.ObjectId(String(houseId));
@@ -95,12 +95,18 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
     for (const h of handovers) {
         await billingModel.updateOne({ _id: h.bill._id }, { $set: { paidBy: h.to }, $pull: { sharedBy: member } }, { session });
     }
-    // Bills just for themselves go: nobody else is part of them
+    // Bills just for themselves are personal: they go with them (normally they already have no house)
     if (ownOnly.length) {
-        await billingModel.deleteMany({ _id: { $in: ownOnly.map(b => b._id) } }, { session });
+        await billingModel.updateMany({ _id: { $in: ownOnly.map(b => b._id) } }, { $set: { house: null } }, { session });
     }
     // Off the split of running bills others pay, so later costs aren't shared with someone who left
     await billingModel.updateMany({ ...running, sharedBy: member }, { $pull: { sharedBy: member } }, { session });
+    // A bill now only for the person who pays it is personal, like any other bill only one person is on
+    await billingModel.updateMany(
+        { house, sharedBy: { $size: 1 }, $expr: { $eq: [{ $arrayElemAt: ['$sharedBy', 0] }, '$paidBy'] } },
+        { $set: { house: null } },
+        { session },
+    );
 }
 
 /** People on a cost or payment who are no longer in the house, with names, for "X has left" messages. */

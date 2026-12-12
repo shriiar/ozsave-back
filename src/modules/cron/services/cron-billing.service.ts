@@ -79,7 +79,7 @@ export class CronBillingService {
             }
 
             this.logger.log(
-                `Processing billing ${billing._id} for house ${billing.house.toString()}`,
+                `Processing billing ${billing._id} for ${billing.house ? `house ${billing.house}` : 'a person (no house)'}`,
             );
 
             // 1) Create a Cost for today
@@ -115,10 +115,9 @@ export class CronBillingService {
                 session,
             );
 
-            await this.balanceService.compactHouseBalances(
-                billing.house.toString(),
-                session,
-            );
+            if (billing.house) {
+                await this.balanceService.compactHouseBalances(billing.house.toString(), session);
+            }
 
             // 3) Analytics
             // await this.analyticsService.onCostAdd(

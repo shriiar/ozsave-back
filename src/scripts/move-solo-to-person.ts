@@ -1,7 +1,7 @@
 // One-off move for "a cost belongs to a house only if it's shared with someone else".
 //
 // Run with (pick the database explicitly; add --dry-run to only count):
-//   NODE_ENV=stg DATABASE_NAME=<db> npx ts-node -r tsconfig-paths/register src/scripts/move-solo-costs-to-person.ts [--dry-run]
+//   NODE_ENV=stg DATABASE_NAME=<db> npx ts-node -r tsconfig-paths/register src/scripts/move-solo-to-person.ts [--dry-run]
 //
 // What it does, for every cost filed under a house that has only one person on it (they paid and only they
 // share it):
@@ -11,6 +11,9 @@
 //   2. Sets the cost's house to null.
 // Both happen in one transaction per cost. A cost like this never created a balance (nobody else owes on it),
 // so balances don't change.
+//
+// Bills follow the same rule: a bill under a house with only its payer on it gets house null (bills have no
+// dashboard numbers of their own, so that's all).
 //
 // Safe to re-run: a moved cost has no house any more, so a second run doesn't find it.
 // Uses a standalone mongoose connection so no cron jobs start.
@@ -43,15 +46,24 @@ async function main() {
   const db = conn.db!;
   const costs = db.collection('costs');
   const rows = db.collection('useranalytics');
+  const bills = db.collection('billings');
+  const soloFilter = {
+    house: { $ne: null },
+    sharedBy: { $size: 1 },
+    $expr: { $eq: [{ $arrayElemAt: ['$sharedBy', 0] }, '$paidBy'] },
+  };
 
   try {
-    const solo = await costs
-      .find({
-        house: { $ne: null },
-        sharedBy: { $size: 1 },
-        $expr: { $eq: [{ $arrayElemAt: ['$sharedBy', 0] }, '$paidBy'] },
-      })
-      .toArray();
+    // --- Bills ---
+    const soloBills = await bills.countDocuments(soloFilter);
+    console.log(`Found ${soloBills} bill(s) under a house with only one person on them`);
+    if (!dryRun && soloBills) {
+      const rb = await bills.updateMany(soloFilter, { $set: { house: null } });
+      console.log(`Moved ${rb.modifiedCount} bill(s) to their payer`);
+    }
+
+    // --- Costs ---
+    const solo = await costs.find(soloFilter).toArray();
     console.log(`Found ${solo.length} cost(s) under a house with only one person on them`);
     if (dryRun) return;
 

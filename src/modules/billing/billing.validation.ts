@@ -96,15 +96,18 @@ export class AddBillingDto {
     @IsString({ message: 'endDate must be a valid date string' })
     endDate?: string;
 
-    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04' })
+    // Leave out paidBy and sharedBy for a bill that's only yours
+    @ApiProperty({ example: '67f8f074d8a2b96fbcf69c04', required: false, description: 'Defaults to you' })
+    @IsOptional()
     @IsMongoId({ message: 'PaidBy must be a valid Mongo ID' })
-    @IsNotEmpty({ message: 'PaidBy is required' })
-    paidBy: string;
+    paidBy?: string;
 
     @ApiProperty({
         example: ['67f8f074d8a2b96fbcf69c04', '684e997c12adca8d67558b6a'],
-        description: 'Users sharing this billing charge',
+        description: 'Users sharing this billing charge. Defaults to just you',
+        required: false,
     })
+    @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
     @ArrayMinSize(1, {
         message: 'At least one user must be included in sharedBy',
@@ -113,7 +116,7 @@ export class AddBillingDto {
         each: true,
         message: 'Each ID in sharedBy must be a valid Mongo ID',
     })
-    sharedBy: string[];
+    sharedBy?: string[];
 
     @ApiProperty({ type: [BillingFileDto], required: false })
     @IsOptional()
