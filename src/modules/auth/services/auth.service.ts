@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { ClientSession, Model } from 'mongoose';
 import { User } from 'src/modules/users/user/users.model';
@@ -13,6 +13,10 @@ import envConfig from 'src/common/config/envConfig';
 import { Verification } from 'src/modules/verification/verification.model';
 import { codeEmail } from 'src/modules/email/templates/code-email';
 import { CODE_TTL_MS as VERIFICATION_CODE_TTL_MS } from 'src/modules/verification/services/verification.service';
+
+// Checked against when the email has no account, so a wrong email takes as long
+// as a wrong password and the two can't be told apart by timing.
+const DUMMY_HASH = hashPassword('no-account-uses-this-password');
 
 @Injectable()
 export class AuthService {
@@ -82,15 +86,18 @@ export class AuthService {
 	async login(body: UserLoginDto): Promise<{ accessToken: string }> {
 		const email = body.email?.toLowerCase();
 
+		// Unknown email and wrong password give the same answer, so nobody can
+		// use the login screen to find out who has an account.
 		const user = await this.userModel.findOne({ email });
-		if (!user) {
-			throw new NotFoundException({
-				message: AUTH_ERROR_MESSAGES.LOGIN.USER_NOT_FOUND,
-				cause: AUTH_ERROR_CAUSE.USER_NOT_FOUND,
+		const isPasswordMatched = await comparePassword(String(body.password ?? ''), user?.password ?? await DUMMY_HASH);
+		if (!user || !isPasswordMatched) {
+			throw new UnauthorizedException({
+				message: AUTH_ERROR_MESSAGES.LOGIN.INVALID_CREDENTIALS,
+				cause: AUTH_ERROR_CAUSE.INVALID_CREDENTIALS,
 			});
 		}
 
-		// is user verified
+		// only someone with the right password learns the account isn't verified yet
 		if (!user.isVerified) {
 			throw new UnauthorizedException({
 				message: AUTH_ERROR_MESSAGES.LOGIN.USER_NOT_VERIFIED,
@@ -110,14 +117,6 @@ export class AuthService {
 		// 		cause: AUTH_ERROR_CAUSE.USER_BLOCKED,
 		// 	});
 		// }		
-
-		const isPasswordMatched = await comparePassword(body.password, user.password);
-		if (!isPasswordMatched) {
-			throw new UnauthorizedException({
-				message: AUTH_ERROR_MESSAGES.LOGIN.INVALID_CREDENTIALS,
-				cause: AUTH_ERROR_CAUSE.INVALID_CREDENTIALS,
-			});
-		}
 
 		const accessToken = this.generateAccessToken(user);
 		const userData: Partial<IFullUser> = {

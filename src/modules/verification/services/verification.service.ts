@@ -1,4 +1,4 @@
-import { BadRequestException, forwardRef, HttpException, HttpStatus, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, forwardRef, Inject, Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { ClientSession, Model } from 'mongoose';
 import { User } from 'src/modules/users/user/users.model';
@@ -19,7 +19,6 @@ const HOUR_MS = 60 * 60 * 1000;
 
 const EXPIRED = 'That code has expired. Ask for a new one.';
 const TOO_MANY_TRIES = 'Too many wrong tries. Ask for a new code.';
-const ALREADY_VERIFIED = 'This email is already verified. Sign in instead.';
 
 const makeCode = () => crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
 
@@ -55,9 +54,14 @@ export class VerificationService {
 
     async resendVerification(rawEmail: string) {
         const email = String(rawEmail || '').trim().toLowerCase();
+        // Every answer looks the same whether or not the email has an account waiting
+        // to be verified: no account, already verified and "too soon" all get the
+        // normal reply, just without an email.
+        const sent = (waitSeconds = CODE_RESEND_WAIT_MS / 1000) =>
+            ({ message: "Verification code resent.", resendInSeconds: waitSeconds });
+
         const user = await this.userModel.findOne({ email }).lean();
-        if (!user) throw new NotFoundException("We couldn't find an account with this email. Sign up first.");
-        if (user.isVerified) throw new BadRequestException(ALREADY_VERIFIED);
+        if (!user || user.isVerified) return sent();
 
         const now = new Date();
         const existing = await this.verificationModel.findOne({ user: user._id }).lean();
@@ -65,15 +69,13 @@ export class VerificationService {
 
         // one code a minute...
         if (lastSent && now.getTime() - lastSent.getTime() < CODE_RESEND_WAIT_MS) {
-            const wait = Math.ceil((CODE_RESEND_WAIT_MS - (now.getTime() - lastSent.getTime())) / 1000);
-            throw new HttpException(`Wait ${wait} seconds before asking for another code.`, HttpStatus.TOO_MANY_REQUESTS);
+            return sent(Math.ceil((CODE_RESEND_WAIT_MS - (now.getTime() - lastSent.getTime())) / 1000));
         }
         // ...and a few an hour, so nobody can flood an inbox
         const recentSends = (existing?.recentSends ?? []).filter((d) => now.getTime() - new Date(d).getTime() < HOUR_MS);
         if (recentSends.length >= CODE_MAX_SENDS_PER_HOUR) {
             const oldest = Math.min(...recentSends.map((d) => new Date(d).getTime()));
-            const minutes = Math.max(1, Math.ceil((oldest + HOUR_MS - now.getTime()) / 60000));
-            throw new HttpException(`Too many codes sent. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`, HttpStatus.TOO_MANY_REQUESTS);
+            return sent(Math.max(60, Math.ceil((oldest + HOUR_MS - now.getTime()) / 1000)));
         }
 
         // replace the code in place, keeping the send history for the limits above
@@ -92,10 +94,10 @@ export class VerificationService {
             { upsert: true },
         );
 
-        // after commit → send email safely
-        try {
-            const mail = codeEmail('signup', { name: user.name, code, minutes: CODE_TTL_MS / 60000 });
-            await this.emailService.sendEmail({
+        // Send in the background: waiting on the email would make real accounts
+        // answer slower than unknown ones. If it fails, they can ask again right away.
+        const mail = codeEmail('signup', { name: user.name, code, minutes: CODE_TTL_MS / 60000 });
+        this.emailService.sendEmail({
                 toEmail: user.email,
                 toName: user.name,
                 subject: mail.subject,
@@ -103,17 +105,13 @@ export class VerificationService {
                 textContent: mail.text,
                 // templateId: envConfig().BREVO_VERIFICATION_TEMPLATE_ID as number,
                 params: { code, name: user.name },
-            });
-        } catch (emailErr) {
+        }).catch(async (emailErr) => {
             console.error("Resend email failed:", emailErr);
-    
             // the code never arrived: let them ask again straight away
-            await this.verificationModel.updateOne({ user: user._id }, { $set: { expiresAt: new Date(0), sentAt: new Date(0) }, $pop: { recentSends: 1 } });
+            await this.verificationModel.updateOne({ user: user._id }, { $set: { expiresAt: new Date(0), sentAt: new Date(0) }, $pop: { recentSends: 1 } }).catch(() => {});
+        });
 
-            throw new HttpException("Couldn't send the email. Try again in a moment.", HttpStatus.BAD_GATEWAY);
-        }
-    
-        return { message: "Verification code resent.", resendInSeconds: CODE_RESEND_WAIT_MS / 1000 };
+        return sent();
     }
 
     async verifyUser(code: string, rawEmail: string) {
@@ -121,8 +119,8 @@ export class VerificationService {
 
         // Wrong tries are counted outside the transaction, so they stick even though the request fails
         const found = await this.userModel.findOne({ email }).lean();
-        if (!found) throw new NotFoundException("We couldn't find an account with this email. Sign up first.");
-        if (found.isVerified) throw new BadRequestException(ALREADY_VERIFIED);
+        // no account (or nothing left to verify) reads the same as a code that ran out
+        if (!found || found.isVerified) throw new BadRequestException(EXPIRED);
 
         const current = await this.verificationModel.findOne({ user: found._id }).lean();
         if (!current || current.expiresAt.getTime() <= Date.now()) throw new BadRequestException(EXPIRED);

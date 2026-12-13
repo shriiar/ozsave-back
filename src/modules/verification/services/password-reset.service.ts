@@ -5,7 +5,7 @@
 //   - another code can be sent 60 seconds after the last one
 //   - 5 wrong tries and the code is thrown away
 // Asking for a code never says whether the email has an account.
-import { BadRequestException, forwardRef, HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, forwardRef, Inject, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import * as crypto from 'crypto';
@@ -39,18 +39,17 @@ export class PasswordResetService {
 
     async forgot(rawEmail: string) {
         const email = rawEmail.trim().toLowerCase();
-        const user = await this.userModel.findOne({ email }).lean();
-        if (!user) return { message: SENT, resendInSeconds: RESET_RESEND_WAIT_MS / 1000 };
+        const sent = (waitSeconds = RESET_RESEND_WAIT_MS / 1000) => ({ message: SENT, resendInSeconds: waitSeconds });
 
+        const user = await this.userModel.findOne({ email }).lean();
+        if (!user) return sent();
+
+        // "too soon" gets the normal reply too (a 429 here would only ever happen
+        // for real accounts, which gives them away)
         const existing = await this.resetModel.findOne({ user: user._id }).lean();
         if (existing) {
             const waitMs = existing.sentAt.getTime() + RESET_RESEND_WAIT_MS - Date.now();
-            if (waitMs > 0) {
-                throw new HttpException(
-                    `Wait ${Math.ceil(waitMs / 1000)} seconds before asking for another code.`,
-                    HttpStatus.TOO_MANY_REQUESTS,
-                );
-            }
+            if (waitMs > 0) return sent(Math.ceil(waitMs / 1000));
         }
 
         const code = crypto.randomInt(100000, 1000000).toString();
@@ -61,22 +60,21 @@ export class PasswordResetService {
             { upsert: true },
         );
 
-        try {
-            const mail = codeEmail('reset', { name: user.name, code, minutes: RESET_CODE_TTL_MS / 60000 });
-            await this.emailService.sendEmail({
-                toEmail: user.email,
-                toName: user.name,
-                subject: mail.subject,
-                htmlContent: mail.html,
-                textContent: mail.text,
-            });
-        } catch (err) {
+        // Send in the background so real accounts answer as fast as unknown ones.
+        // If it fails, the code is dropped and they can ask again right away.
+        const mail = codeEmail('reset', { name: user.name, code, minutes: RESET_CODE_TTL_MS / 60000 });
+        this.emailService.sendEmail({
+            toEmail: user.email,
+            toName: user.name,
+            subject: mail.subject,
+            htmlContent: mail.html,
+            textContent: mail.text,
+        }).catch(async (err) => {
             console.error('Password reset email failed:', err);
-            await this.resetModel.deleteOne({ user: user._id });
-            throw new HttpException("Couldn't send the email. Try again in a moment.", HttpStatus.BAD_GATEWAY);
-        }
+            await this.resetModel.deleteOne({ user: user._id }).catch(() => {});
+        });
 
-        return { message: SENT, resendInSeconds: RESET_RESEND_WAIT_MS / 1000 };
+        return sent();
     }
 
     /** Checks the code; a wrong one uses up a try. Returns the user when it's right. */
