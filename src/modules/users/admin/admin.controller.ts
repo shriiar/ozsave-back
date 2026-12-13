@@ -20,17 +20,6 @@ export class AdminController {
         private readonly adminService: AdminService,
     ) { }
 
-    // search user by name or email
-    @Get('search')
-    @UseGuards(RolesGuard)
-    @Roles(USER_ROLE.admin)
-    async searchUserByNameOrEmail(
-        @CurrentUser() user: IFullUser,
-        @Query('search') search: string
-    ) {
-        return this.adminService.searchUserByNameOrEmail(search, user);
-    }
-
     // get invited users
     @Get('invited-users')
     @UseGuards(RolesGuard)

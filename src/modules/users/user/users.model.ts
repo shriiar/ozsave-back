@@ -58,6 +58,10 @@ export class User {
 	@Prop({ type: Number, default: 0 })
 	tokenVersion: number;
 
+	/** When password reset codes were sent in the last hour (kept here because reset records expire with their code) */
+	@Prop({ type: [Date], default: [], select: false })
+	resetSends: Date[];
+
 	/** Expo push tokens of the phones this person is signed in on (a token belongs to one account at a time) */
 	@Prop({
 		type: [{ token: { type: String, required: true }, platform: { type: String, default: null }, updatedAt: { type: Date, default: Date.now } }],

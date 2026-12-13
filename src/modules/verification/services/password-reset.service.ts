@@ -22,6 +22,8 @@ const hash = (v: string) => crypto.createHash('sha256').update(v).digest('hex');
 export const RESET_CODE_TTL_MS = 10 * 60 * 1000;
 export const RESET_RESEND_WAIT_MS = 60 * 1000;
 export const RESET_MAX_TRIES = 5;
+export const RESET_MAX_SENDS_PER_HOUR = 5;
+const HOUR_MS = 60 * 60 * 1000;
 
 const SENT = "If an account uses this email, we've sent it a code.";
 const WRONG_OR_EXPIRED = 'That code has expired. Ask for a new one.';
@@ -41,8 +43,16 @@ export class PasswordResetService {
         const email = rawEmail.trim().toLowerCase();
         const sent = (waitSeconds = RESET_RESEND_WAIT_MS / 1000) => ({ message: SENT, resendInSeconds: waitSeconds });
 
-        const user = await this.userModel.findOne({ email }).lean();
+        const user = await this.userModel.findOne({ email }).select('+resetSends').lean();
         if (!user) return sent();
+
+        // a few codes an hour, so nobody can keep fishing for one (same quiet reply)
+        const now = new Date();
+        const recentSends = (user.resetSends ?? []).filter((d) => now.getTime() - new Date(d).getTime() < HOUR_MS);
+        if (recentSends.length >= RESET_MAX_SENDS_PER_HOUR) {
+            const oldest = Math.min(...recentSends.map((d) => new Date(d).getTime()));
+            return sent(Math.max(60, Math.ceil((oldest + HOUR_MS - now.getTime()) / 1000)));
+        }
 
         // "too soon" gets the normal reply too (a 429 here would only ever happen
         // for real accounts, which gives them away)
@@ -53,7 +63,7 @@ export class PasswordResetService {
         }
 
         const code = crypto.randomInt(100000, 1000000).toString();
-        const now = new Date();
+        await this.userModel.updateOne({ _id: user._id }, { $set: { resetSends: [...recentSends, now] } });
         await this.resetModel.updateOne(
             { user: user._id },
             { $set: { code: hash(code), expiresAt: new Date(now.getTime() + RESET_CODE_TTL_MS), sentAt: now, attempts: 0 } },
@@ -72,6 +82,7 @@ export class PasswordResetService {
         }).catch(async (err) => {
             console.error('Password reset email failed:', err);
             await this.resetModel.deleteOne({ user: user._id }).catch(() => {});
+            await this.userModel.updateOne({ _id: user._id }, { $pop: { resetSends: 1 } }).catch(() => {});
         });
 
         return sent();

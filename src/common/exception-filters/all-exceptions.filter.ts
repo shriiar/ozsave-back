@@ -260,6 +260,16 @@ export class AllExceptionsFilter implements ExceptionFilter {
             message,
           },
         ];
+      } else if (exception?.constructor === Error) {
+        // a plain `throw new Error('...')` is how services turn down a request on purpose
+        httpStatus = HttpStatus.BAD_REQUEST;
+        message = exception.message || 'Invalid request';
+        errorSources = [{ path: '', message }];
+      } else {
+        // a real crash: keep the details in the logs, not in the reply
+        httpStatus = HttpStatus.INTERNAL_SERVER_ERROR;
+        message = 'Something went wrong';
+        errorSources = [{ path: '', message }];
       }
 
       const responseBody: TGenericErrorResponse = {
@@ -273,7 +283,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       const module = ctx.getRequest().url.split('/')[2];
 
       this.logger.error(
-        `Status: ${responseBody.statusCode} {${request.url}} - ${message}`,
+        `Status: ${responseBody.statusCode} {${request.url}} - ${exception?.message ?? message}`,
         `${request.method} - ${module?.toUpperCase()}`,
       );
 
