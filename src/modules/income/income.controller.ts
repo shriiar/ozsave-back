@@ -27,7 +27,6 @@ export class IncomeController {
     @ApiQuery({ name: "page", required: false })
     @ApiQuery({ name: "limit", required: false })
     @ApiQuery({ name: "cursor", required: false, description: "Base64 cursor token for infinite scroll" })
-    @ApiQuery({ name: "name", required: false })
     @ApiQuery({ name: "source", required: false })
     @ApiQuery({ name: "incomeType", required: false, description: "tfn | abn | cash" })
     @ApiQuery({ name: "from", required: false })

@@ -36,7 +36,7 @@ export class IncomeService {
     limit = pageLimit(limit);
     const skip = (page - 1) * limit;
 
-    let { name, source, incomeType, from, to, sortBy, sortOrder } = filter;
+    let { source, incomeType, from, to, sortBy, sortOrder } = filter;
 
     // Parse dates in user timezone (same as costs)
     if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
@@ -53,12 +53,6 @@ export class IncomeService {
 
     if (source) searchCond.push({ source });
     if (incomeType) searchCond.push({ incomeType });
-
-    if (name) {
-      searchCond.push({
-        name: { $regex: String(name).trim(), $options: 'i' },
-      });
-    }
 
     // IMPORTANT: income belongs to current user
     searchCond.push({ addedBy: new Types.ObjectId(user._id) });
@@ -131,7 +125,7 @@ export class IncomeService {
   ) {
     limit = pageLimit(limit);
   
-    let { name, source, incomeType, from, to, sortBy = "date", sortOrder = -1 } = filter;
+    let { source, incomeType, from, to, sortBy = "date", sortOrder = -1 } = filter;
   
     sortOrder = Number(sortOrder) === 1 ? 1 : -1;
   
@@ -161,10 +155,6 @@ export class IncomeService {
   
     if (source && source !== "all") searchCond.push({ source });
     if (incomeType && incomeType !== "all") searchCond.push({ incomeType });
-  
-    if (name && String(name).trim()) {
-      searchCond.push({ name: { $regex: String(name).trim(), $options: "i" } });
-    }
   
     // ✅ cursor (same rules as cost)
     const decoded = this.decodeCursor(cursor);
