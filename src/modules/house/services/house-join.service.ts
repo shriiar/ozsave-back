@@ -7,6 +7,7 @@ import mongoose, { Model, Types } from 'mongoose';
 import { User } from 'src/modules/users/user/users.model';
 import { IFullUser } from 'src/modules/users/user/users.interface';
 import { House } from '../house.model';
+import { NotificationService } from 'src/modules/notification/services/notification.service';
 import { HouseJoinRequest, JOIN_REQUEST_STATUS } from '../house-join-request.model';
 
 // no 0/O, 1/I/L, so codes read and type cleanly
@@ -31,6 +32,7 @@ function makeCode() {
 @Injectable()
 export class HouseJoinService {
     constructor(
+        private readonly notify: NotificationService,
         @InjectModel(House.name) private readonly houseModel: Model<House>,
         @InjectModel(User.name) private readonly userModel: Model<User>,
         @InjectModel(HouseJoinRequest.name) private readonly requestModel: Model<HouseJoinRequest>,
@@ -80,6 +82,10 @@ export class HouseJoinService {
         }
 
         const house = await this.houseModel.findOne({ code }).select('_id').lean();
+        // the admin hears about it once per request, not on every resend of the same one
+        const alreadyWaiting =
+            !!house && !!existing && existing.status === JOIN_REQUEST_STATUS.pending &&
+            String(existing.house) === String(house._id) && new Date(existing.expiresAt).getTime() > now.getTime();
         await this.requestModel.updateOne(
             { user: userId },
             {
@@ -93,6 +99,7 @@ export class HouseJoinService {
             },
             { upsert: true },
         );
+        if (house && !alreadyWaiting) this.notify.joinRequestReceived(house._id, user);
         return { message: REQUEST_SENT };
     }
 
@@ -161,6 +168,7 @@ export class HouseJoinService {
         } finally {
             session.endSession();
         }
+        this.notify.joinApproved(req.user, house.name, user);
         return { approved: true };
     }
 
@@ -182,7 +190,7 @@ export class HouseJoinService {
 
     private async adminHouse(user: IFullUser) {
         if (!user.house) throw new BadRequestException("You're not in a house");
-        const house = await this.houseModel.findById(user.house).select('_id admin').lean();
+        const house = await this.houseModel.findById(user.house).select('_id admin name').lean();
         if (!house) throw new NotFoundException('House not found');
         if (String(house.admin) !== String(user._id)) throw new ForbiddenException('Only the house admin can do this');
         return house;

@@ -10,6 +10,7 @@ import { Cost } from 'src/modules/cost/cost.model';
 import * as moment from 'moment-timezone';
 import { BillingFrequency } from 'src/modules/billing/billing.interface';
 import { UserCostAnalyticsService } from 'src/modules/user-analytics/services/user-cost-analytics.service';
+import { NotificationService } from 'src/modules/notification/services/notification.service';
 
 @Injectable()
 export class CronBillingService {
@@ -20,6 +21,7 @@ export class CronBillingService {
         @InjectConnection() private readonly connection: mongoose.Connection,
         private readonly balanceService: BalanceService,
         private readonly userCostAnalyticsService: UserCostAnalyticsService,
+        private readonly notify: NotificationService,
     ) { }
 
     private readonly logger = new Logger(CronBillingService.name);
@@ -167,6 +169,7 @@ export class CronBillingService {
             await billing.save({ session });
 
             await session.commitTransaction();
+            this.notify.billCostCreated(cost as any);
 
             this.logger.log(
                 `Billing ${billing._id} processed. Next run at ${nextRunMoment.format(

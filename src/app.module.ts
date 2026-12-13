@@ -13,6 +13,7 @@ import { BalanceModule } from './modules/balance/balance.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { VerificationModule } from './modules/verification/verification.module';
 import { EmailModule } from './modules/email/email.module';
+import { NotificationModule } from './modules/notification/notification.module';
 import { BillingModule } from './modules/billing/billing.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { CronModule } from './modules/cron/cron.module';
@@ -43,6 +44,7 @@ import { DeepseekModule } from './modules/deepseek/deepseek.module';
 		BalanceModule,
 		AnalyticsModule,
 		EmailModule,
+		NotificationModule,
 		BillingModule,
 		CronModule,
 		// BankingModule,

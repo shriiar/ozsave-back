@@ -54,6 +54,18 @@ export class User {
 	@Prop({ required: true, default: false })
 	isVerified: boolean;
 
+	/** Expo push tokens of the phones this person is signed in on (a token belongs to one account at a time) */
+	@Prop({
+		type: [{ token: { type: String, required: true }, platform: { type: String, default: null }, updatedAt: { type: Date, default: Date.now } }],
+		default: [],
+		select: false,
+	})
+	pushTokens: { token: string; platform?: string | null; updatedAt: Date }[];
+
+	/** The Profile switch: false stops every push to this person */
+	@Prop({ type: Boolean, default: true })
+	notificationsEnabled: boolean;
+
 	@Prop({
 		required: false,
 		type: {

@@ -13,6 +13,7 @@ import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { BalanceService } from 'src/modules/balance/services/balance.service';
 import { AnalyticsService } from 'src/modules/analytics/services/analytics.service';
 import { UserCostAnalyticsService } from 'src/modules/user-analytics/services/user-cost-analytics.service';
+import { NotificationService } from 'src/modules/notification/services/notification.service';
 
 // convert dollars to cents
 const toCents = (n: number) => Math.round(Number(n.toFixed(2)) * 100);
@@ -55,6 +56,7 @@ const NEED_HOUSE = 'Join a house to share costs with others.';
 export class CostService {
 
     constructor(
+        private readonly notify: NotificationService,
         @InjectModel(House.name) private readonly houseModel: Model<House>,
         @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
         @InjectConnection() private readonly connection: mongoose.Connection,
@@ -404,6 +406,7 @@ export class CostService {
             session.startTransaction();
 
             const me = new Types.ObjectId(user._id);
+            const created: any[] = [];
             for (const cost of body.costs) {
                 // Left out = only you
                 const paidBy = cost.paidBy ? new Types.ObjectId(cost.paidBy) : me;
@@ -443,6 +446,7 @@ export class CostService {
                     notes: cost.notes || null,
                 });
                 await newCost.save({ session });
+                created.push(newCost);
 
                 // update pairwise balances with cents (a personal cost has nobody to owe)
                 if (newCost.house) {
@@ -477,6 +481,7 @@ export class CostService {
             if (user.house) await this.balanceService.compactHouseBalances(user.house, session);
 
             await session.commitTransaction();
+            this.notify.costsAdded(user, created);
         } catch (error) {
             await session.abortTransaction();
             throw error;
@@ -557,6 +562,15 @@ export class CostService {
             }
             const nextHouse = nextPersonal ? null : new Types.ObjectId(user.house);
 
+            const before = {
+                _id: cost._id,
+                name: cost.name,
+                amountCents: cost.amountCents,
+                paidBy: cost.paidBy,
+                sharedBy: [...(cost.sharedBy as Types.ObjectId[])],
+                date: cost.date,
+            };
+
             const oldSnap = {
                 house: cost.house ? new Types.ObjectId(cost.house as any) : null,
                 paidBy: new Types.ObjectId(cost.paidBy as any),
@@ -634,6 +648,7 @@ export class CostService {
             );
 
             await session.commitTransaction();
+            this.notify.costEdited(user, before, cost as any);
             return cost;
         } catch (error) {
             await session.abortTransaction();
@@ -703,6 +718,7 @@ export class CostService {
             );
 
             await session.commitTransaction();
+            this.notify.costDeleted(user, deleted as any);
         } catch (error) {
             await session.abortTransaction();
             throw error;

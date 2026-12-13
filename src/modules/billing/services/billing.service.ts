@@ -11,6 +11,7 @@ import { AddBillingDto, EditBillingDto } from '../billing.validation';
 import { House } from 'src/modules/house/house.model';
 import { toCents } from 'src/utils';
 import { CommonService } from 'src/common/services/common.service';
+import { NotificationService } from 'src/modules/notification/services/notification.service';
 
 type BillingCursorPayload = {
     lastId: string
@@ -38,6 +39,7 @@ const NEED_HOUSE = 'Join a house to share bills with others.';
 export class BillingService {
 
     constructor(
+        private readonly notify: NotificationService,
         @InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
         @InjectModel(House.name) private readonly houseModel: Model<House>,
         @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
@@ -740,6 +742,7 @@ export class BillingService {
             await billing.save({ session });
 
             await session.commitTransaction();
+            this.notify.billAdded(user, billing as any);
             return billing;
         } catch (err) {
             await session.abortTransaction();
@@ -800,6 +803,19 @@ export class BillingService {
                 }
             }
             const nextHouse = nextPersonal ? null : new Types.ObjectId(user.house);
+
+            const before = {
+                _id: billing._id,
+                name: billing.name,
+                amountCents: billing.amountCents,
+                paidBy: billing.paidBy,
+                sharedBy: [...(billing.sharedBy as Types.ObjectId[])],
+                frequency: billing.frequency,
+                startDate: billing.startDate,
+                endDate: billing.endDate,
+                nextRunAt: billing.nextRunAt,
+                isActive: billing.isActive,
+            };
 
             const sanitizedBody: EditBillingDto = { ...body };
             delete (sanitizedBody as any).startDate;
@@ -886,6 +902,7 @@ export class BillingService {
 
             await billing.save({ session });
             await session.commitTransaction();
+            this.notify.billEdited(user, before, billing as any);
 
             return billing;
         } catch (err) {
@@ -906,6 +923,7 @@ export class BillingService {
             throw new Error("Invalid request");
         }
 
+        this.notify.billDeleted(user, deleted as any);
         return;
     }
 

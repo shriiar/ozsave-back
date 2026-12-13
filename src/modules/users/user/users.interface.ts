@@ -9,6 +9,8 @@ export interface IUser {
 
 	isVerified: boolean;
 
+	notificationsEnabled?: boolean;
+
 	house?: mongoose.Types.ObjectId;
 	houseInvitations?: mongoose.Types.ObjectId[];
 
