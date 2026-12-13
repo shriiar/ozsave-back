@@ -1,3 +1,4 @@
+import { ThrottleLogin, ThrottleSignUp } from 'src/common/throttle/throttle';
 import { Body, Controller, Post } from '@nestjs/common';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
@@ -14,6 +15,7 @@ export class AuthController {
 	) { }
 
 	@Post('signUp')
+	@ThrottleSignUp()
 	@ApiBody({ type: UserSignUpDto })
 	@ResponseMessage(AUTH_SUCCESS_MESSAGES.REGISTER)
 	async register(
@@ -23,6 +25,7 @@ export class AuthController {
 	}
 
 	@Post('login')
+	@ThrottleLogin()
 	@ApiBody({ type: UserLoginDto })
 	@ResponseMessage(AUTH_SUCCESS_MESSAGES.LOGIN)
 	async login(

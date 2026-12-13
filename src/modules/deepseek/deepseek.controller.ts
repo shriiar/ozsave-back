@@ -1,3 +1,4 @@
+import { ThrottleAi } from 'src/common/throttle/throttle';
 import { Body, Controller, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
@@ -21,6 +22,7 @@ export class DeepseekController {
     ) { }
 
     @Post("receipt/parse")
+    @ThrottleAi()
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
     @ApiBody({ type: ParseReceiptDto })

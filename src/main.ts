@@ -86,6 +86,7 @@
 
 
 import { HttpAdapterHost, NestFactory, Reflector } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { ConfigService } from '@nestjs/config';
 import { BadRequestException, ValidationError, ValidationPipe } from '@nestjs/common';
@@ -95,7 +96,11 @@ import { TransformInterceptor } from './common/interceptors/response.interceptor
 import { EnvVariables } from './common/config/envConsts';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // Render sits behind one proxy: read the caller's real IP from X-Forwarded-For
+  // so rate limits apply per person, not to the proxy as a whole.
+  app.set('trust proxy', 1);
   const conf = await app.resolve<ConfigService>(ConfigService);
 
   // Keep your prefix behavior

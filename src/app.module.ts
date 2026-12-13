@@ -1,5 +1,8 @@
 import { Logger, MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { DEFAULT_THROTTLE, HttpThrottlerGuard } from './common/throttle/throttle';
 import envConfig from './common/config/envConfig';
 import { DatabaseModule } from './common/database/database.module';
 import { selectEnv } from './common/env/config';
@@ -29,6 +32,7 @@ import { DeepseekModule } from './modules/deepseek/deepseek.module';
 @Module({
 	imports: [
 		ScheduleModule.forRoot(),
+		ThrottlerModule.forRoot([DEFAULT_THROTTLE]),
 		ConfigModule.forRoot({
 			envFilePath: selectEnv(),
 			isGlobal: true,
@@ -55,7 +59,7 @@ import { DeepseekModule } from './modules/deepseek/deepseek.module';
 		DeepseekModule,
 	],
 	controllers: [],
-	providers: [Logger, UserCostAnalyticsService],
+	providers: [Logger, UserCostAnalyticsService, { provide: APP_GUARD, useClass: HttpThrottlerGuard }],
 })
 export class AppModule implements NestModule {
 	configure(consumer: MiddlewareConsumer) {

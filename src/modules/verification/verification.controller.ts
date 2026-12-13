@@ -1,3 +1,4 @@
+import { ThrottleCodeCheck, ThrottleEmailSend } from 'src/common/throttle/throttle';
 import { Body, Controller, Post, Put, Res } from '@nestjs/common';
 import { VerificationService } from './services/verification.service';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
@@ -15,6 +16,7 @@ export class VerificationController {
     ) { }
 
     @Post('resend')
+    @ThrottleEmailSend()
     @ApiBody({ type: resendVerificationDto })
     @ResponseMessage("Verification code resent successfully")
     async resendVerification(
@@ -24,6 +26,7 @@ export class VerificationController {
     }
 
     @Put('verify')
+    @ThrottleCodeCheck()
     @ApiBody({ type: verifyUserDto })
     @ResponseMessage("User verified successfully")
     async verifyUser(
@@ -34,6 +37,7 @@ export class VerificationController {
 
     // Forgot password: send a code, check it, then set the new password (signs you in)
     @Post('password/forgot')
+    @ThrottleEmailSend()
     @ApiBody({ type: forgotPasswordDto })
     @ResponseMessage("Reset code sent")
     async forgotPassword(@Body() body: forgotPasswordDto) {
@@ -41,6 +45,7 @@ export class VerificationController {
     }
 
     @Put('password/check')
+    @ThrottleCodeCheck()
     @ApiBody({ type: checkResetCodeDto })
     @ResponseMessage("Code is right")
     async checkResetCode(@Body() body: checkResetCodeDto) {
@@ -48,6 +53,7 @@ export class VerificationController {
     }
 
     @Put('password/reset')
+    @ThrottleCodeCheck()
     @ApiBody({ type: resetPasswordDto })
     @ResponseMessage("Password changed")
     async resetPassword(@Body() body: resetPasswordDto) {

@@ -1,3 +1,4 @@
+import { ThrottleAi } from 'src/common/throttle/throttle';
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
@@ -20,6 +21,7 @@ export class GemeniController {
     ) { }
 
     @Get('summary')
+    @ThrottleAi()
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
     @ResponseMessage('Financial insights generated successfully')
