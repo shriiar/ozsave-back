@@ -1,3 +1,4 @@
+import { pageLimit } from 'src/common/utils/page-limit';
 import { canChangeShared, NOT_YOURS_TO_CHANGE } from 'src/common/utils/can-change';
 import { formerMembers, joinNames } from 'src/modules/house/services/house-exit.helper';
 import { Injectable } from '@nestjs/common';
@@ -69,7 +70,7 @@ export class CostService {
     async getCosts(page: number, limit: number, filter: any, user: IUser) {
 
         page = page || 1;
-        limit = limit || 10;
+        limit = pageLimit(limit);
         const skip = (page - 1) * limit;
 
         let { paidBy, isOnlyUserCost, category, from, to, sortBy, sortOrder } = filter;
@@ -191,7 +192,7 @@ export class CostService {
     }
 
     async getCostsCursor(limit: number, filter: any, user: IUser, cursor?: string) {
-        limit = Number(limit) || 10;
+        limit = pageLimit(limit);
       
         let {
           paidBy,

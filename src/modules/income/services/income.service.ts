@@ -1,3 +1,4 @@
+import { pageLimit } from 'src/common/utils/page-limit';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
@@ -32,7 +33,7 @@ export class IncomeService {
 
   async getIncomes(page: number, limit: number, filter: any, user: IUser) {
     page = page || 1;
-    limit = limit || 10;
+    limit = pageLimit(limit);
     const skip = (page - 1) * limit;
 
     let { name, source, incomeType, from, to, sortBy, sortOrder } = filter;
@@ -128,7 +129,7 @@ export class IncomeService {
     user: IUser,
     cursor?: string
   ) {
-    limit = Number(limit) || 10;
+    limit = pageLimit(limit);
   
     let { name, source, incomeType, from, to, sortBy = "date", sortOrder = -1 } = filter;
   

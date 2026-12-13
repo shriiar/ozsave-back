@@ -260,6 +260,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
             message,
           },
         ];
+      } else if (Number.isInteger(exception?.status) && exception.status >= 400 && exception.status < 500) {
+        // body-parser and friends: oversized (413) or unreadable (400) request bodies
+        httpStatus = exception.status;
+        message = exception.status === 413 ? 'That request is too large.' : 'The request could not be read.';
+        errorSources = [{ path: '', message }];
       } else if (exception?.constructor === Error) {
         // a plain `throw new Error('...')` is how services turn down a request on purpose
         httpStatus = HttpStatus.BAD_REQUEST;

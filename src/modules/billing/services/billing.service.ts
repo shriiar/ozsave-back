@@ -1,3 +1,4 @@
+import { pageLimit } from 'src/common/utils/page-limit';
 import { canChangeShared, NOT_YOURS_TO_CHANGE } from 'src/common/utils/can-change';
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
@@ -55,7 +56,7 @@ export class BillingService {
         user: IUser,
     ) {
         page = page || 1;
-        limit = limit || 10;
+        limit = pageLimit(limit);
         const skip = (page - 1) * limit;
 
         let {
@@ -207,7 +208,7 @@ export class BillingService {
     }
 
     async getBillingsCursor(limit: number, filter: any, user: IUser, cursor?: string) {
-        limit = Number(limit) || 10;
+        limit = pageLimit(limit);
 
         let {
             frequency,

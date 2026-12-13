@@ -29,39 +29,6 @@ export class UsersController {
         return await this.usersService.getProfile(user);
     }
 
-    // get house invitations
-    @Get('house-invitations')
-    @UseGuards(RolesGuard)
-    @Roles(USER_ROLE.user)
-    @ResponseMessage("House invitations fetched successfully")
-    async getHouseInvitations(
-        @CurrentUser() user: IFullUser
-    ) {
-        return await this.usersService.getHouseInvitations(user);
-    }
-
-    @Put('accept-invitation/:house')
-    @UseGuards(RolesGuard)
-    @Roles(USER_ROLE.user)
-    @ResponseMessage("Invitation accepted successfully")
-    async acceptInvitation(
-        @Param('house', ValidateMongoId) house: string,
-        @CurrentUser() user: IFullUser
-    ) {
-        return await this.usersService.acceptInvitation(house, user);
-    }
-
-    @Put('decline-invitation/:house')
-    @UseGuards(RolesGuard)
-    @Roles(USER_ROLE.user)
-    @ResponseMessage("Invitation declined successfully")
-    async declineInvitation(
-        @Param('house', ValidateMongoId) house: string,
-        @CurrentUser() user: IFullUser
-    ) {
-        return await this.usersService.declineInvitation(house, user);
-    }
-
     // leave house
     @Put('leave-house')
     @UseGuards(RolesGuard)

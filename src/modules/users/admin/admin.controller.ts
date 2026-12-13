@@ -20,39 +20,6 @@ export class AdminController {
         private readonly adminService: AdminService,
     ) { }
 
-    // get invited users
-    @Get('invited-users')
-    @UseGuards(RolesGuard)
-    @Roles(USER_ROLE.admin)
-    @ResponseMessage("Invited users fetched successfully")
-    async getInvitedUsers(
-        @CurrentUser() user: IFullUser
-    ) {
-        return await this.adminService.getInvitedUsers(user);
-    }
-
-    @Put('invitation/:userId')
-    @UseGuards(RolesGuard)
-    @Roles(USER_ROLE.admin)
-    @ResponseMessage("Invite sent successfully")
-    async inviteUser(
-        @Param('userId', ValidateMongoId) userId: string,
-        @CurrentUser() user: IFullUser
-    ) {
-        return await this.adminService.sendHouseInvitation(userId, user);
-    }
-
-    @Put('remove-invitation/:userId')
-    @UseGuards(RolesGuard)
-    @Roles(USER_ROLE.admin)
-    @ResponseMessage("Invitation removed successfully")
-    async removeHouseInvitation(
-        @Param('userId', ValidateMongoId) userId: string,
-        @CurrentUser() user: IFullUser
-    ) {
-        return await this.adminService.removeHouseInvitation(userId, user);
-    }
-
     // remove user from house
     @Put('remove-user/:userId')
     @UseGuards(RolesGuard)

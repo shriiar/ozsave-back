@@ -313,6 +313,23 @@ export class NotificationService {
         })().catch((err) => this.logger.error(`push failed: ${err?.message ?? err}`));
     }
 
+    /* --------------------------- settling up --------------------------- */
+    // The other person always hears about a payment, so nobody can quietly record,
+    // change or remove one.
+
+    settlementAdded(actor: Actor, toUser: Id, cents: number) {
+        this.fire([{ to: toUser, title: `${firstName(actor.name)} paid you back ${money(cents)}`, body: 'Your balance with them is updated.', data: { type: 'settlement' } }]);
+    }
+
+    settlementEdited(actor: Actor, otherUser: Id, beforeCents: number, afterCents: number) {
+        if (beforeCents === afterCents) return;
+        this.fire([{ to: otherUser, title: `${firstName(actor.name)} changed a payment`, body: `${money(beforeCents)} is now ${money(afterCents)}.`, data: { type: 'settlement' } }]);
+    }
+
+    settlementDeleted(actor: Actor, otherUser: Id, cents: number) {
+        this.fire([{ to: otherUser, title: `${firstName(actor.name)} removed a payment`, body: `The ${money(cents)} payment no longer counts, so your balance changed.`, data: { type: 'settlement' } }]);
+    }
+
     joinApproved(userId: Id, houseName: string, admin: Actor) {
         this.fire([{ to: userId, title: `You're in ${houseName}`, body: `${firstName(admin.name)} approved your request.`, data: { type: 'house' } }]);
     }

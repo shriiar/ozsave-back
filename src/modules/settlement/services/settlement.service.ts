@@ -1,3 +1,4 @@
+import { NotificationService } from 'src/modules/notification/services/notification.service';
 import { formerMembers, joinNames } from 'src/modules/house/services/house-exit.helper';
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
@@ -21,6 +22,7 @@ export class SettlementService {
         @InjectConnection() private readonly connection: mongoose.Connection,
         private readonly balanceService: BalanceService,
         private readonly commonService: CommonService,
+        private readonly notify: NotificationService,
     ) { }
 
     async addSettlement(body: AddSettlementDto, user: IUser) {
@@ -96,6 +98,7 @@ export class SettlementService {
             await this.balanceService.compactHouseBalances(user.house, session);
 
             await session.commitTransaction();
+            this.notify.settlementAdded(user, doc.toUser as any, Number(doc.amountCents));
             return doc;
         } catch (e) {
             await session.abortTransaction();
@@ -190,6 +193,7 @@ export class SettlementService {
             await this.balanceService.compactHouseBalances(user.house, session);
 
             await session.commitTransaction();
+            this.notify.settlementEdited(user, settlement.toUser as any, oldAmountCents, Number(settlement.amountCents));
             return settlement;
         } catch (e) {
             await session.abortTransaction();
@@ -237,6 +241,8 @@ export class SettlementService {
             await this.balanceService.compactHouseBalances(user.house, session);
 
             await session.commitTransaction();
+            const other = String(deleted.fromUser) === String(user._id) ? deleted.toUser : deleted.fromUser;
+            this.notify.settlementDeleted(user, other as any, Number(deleted.amountCents));
         } catch (error) {
             await session.abortTransaction();
             throw error;
