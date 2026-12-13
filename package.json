@@ -49,6 +49,7 @@
     "expo-server-sdk": "^4.0.0",
     "google-auth-library": "^9.15.1",
     "helmet": "^8.1.0",
+    "jose": "^5.10.0",
     "luxon": "^3.7.2",
     "mammoth": "^1.6.0",
     "moment-timezone": "^0.5.44",

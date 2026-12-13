@@ -7,6 +7,7 @@ import { comparePassword, hashPassword } from 'src/utils/bcrypt.utils';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { OAuth2Client, TokenPayload } from 'google-auth-library';
+import { createRemoteJWKSet, jwtVerify, JWTPayload } from 'jose';
 import { EnvVariables } from 'src/common/config/envConsts';
 import { IFullUser, IUser } from 'src/modules/users/user/users.interface';
 import { UserLoginDto, UserSignUpDto } from '../auth.validation';
@@ -20,6 +21,13 @@ import { CODE_TTL_MS as VERIFICATION_CODE_TTL_MS } from 'src/modules/verificatio
 // Checked against when the email has no account, so a wrong email takes as long
 // as a wrong password and the two can't be told apart by timing.
 const DUMMY_HASH = hashPassword('no-account-uses-this-password');
+
+// Apple's public keys for its sign-in tokens; jose fetches and caches them, and refetches when Apple rotates
+const APPLE_ISSUER = 'https://appleid.apple.com';
+const APPLE_KEYS = createRemoteJWKSet(new URL('https://appleid.apple.com/auth/keys'));
+const DEFAULT_APPLE_BUNDLE_IDS = ['com.shriiar.ozsave'];
+
+type SignInProvider = 'googleId' | 'appleId';
 
 @Injectable()
 export class AuthService {
@@ -183,7 +191,7 @@ export class AuthService {
 		const email = payload.email.toLowerCase();
 
 		let user = await this.userModel.findOne({ googleId });
-		if (!user) user = await this.linkGoogleByEmail(email, googleId);
+		if (!user) user = await this.linkByEmail(email, 'googleId', googleId);
 		if (!user) {
 			try {
 				user = await this.userModel.create({
@@ -196,24 +204,27 @@ export class AuthService {
 			} catch (err) {
 				// the same person tapped twice: the other request made the account
 				if (err?.code !== 11000) throw err;
-				user = (await this.userModel.findOne({ googleId })) ?? (await this.linkGoogleByEmail(email, googleId));
+				user = (await this.userModel.findOne({ googleId })) ?? (await this.linkByEmail(email, 'googleId', googleId));
 				if (!user) throw err;
 			}
 		}
 		return { accessToken: this.generateAccessToken(user) };
 	}
 
-	/** An account with this email gets this Google id; null when there's no such account */
-	private async linkGoogleByEmail(email: string, googleId: string) {
-		const existing = await this.userModel.findOne({ email }).select('+googleId');
+	/** An account with this email gets this Google or Apple id; null when there's no such account */
+	private async linkByEmail(email: string, provider: SignInProvider, providerId: string) {
+		const existing = await this.userModel.findOne({ email }).select(`+${provider}`);
 		if (!existing) return null;
-		if (existing.googleId && existing.googleId !== googleId) {
-			throw new UnauthorizedException({ message: AUTH_ERROR_MESSAGES.LOGIN.GOOGLE_OTHER_ACCOUNT, cause: AUTH_ERROR_CAUSE.NOT_ALLOWED });
+		if (existing[provider] && existing[provider] !== providerId) {
+			const message = provider === 'googleId'
+				? AUTH_ERROR_MESSAGES.LOGIN.GOOGLE_OTHER_ACCOUNT
+				: AUTH_ERROR_MESSAGES.LOGIN.APPLE_OTHER_ACCOUNT;
+			throw new UnauthorizedException({ message, cause: AUTH_ERROR_CAUSE.NOT_ALLOWED });
 		}
-		const update: any = { $set: { googleId, isVerified: true } };
+		const update: any = { $set: { [provider]: providerId, isVerified: true } };
 		if (!existing.isVerified) {
 			// Never verified, so whoever set that password never proved they own this email:
-			// drop it and end any session it made, so the account is the Google owner's alone.
+			// drop it and end any session it made, so the account is the email owner's alone.
 			update.$unset = { password: 1 };
 			update.$inc = { tokenVersion: 1 };
 			update.$set.pushTokens = [];
@@ -225,6 +236,74 @@ export class AuthService {
 	private googleName(payload: TokenPayload, email: string) {
 		const name = String(payload.name || payload.given_name || '').trim().slice(0, 60);
 		if (name.length >= 3) return name;
+		const local = email.split('@')[0];
+		return local.length >= 3 ? local.slice(0, 60) : `${local}-user`;
+	}
+
+	private appleBundleIds(): string[] {
+		const ids = String(this.config.get(EnvVariables.APPLE_BUNDLE_IDS) ?? '')
+			.split(',').map((s) => s.trim()).filter(Boolean);
+		return ids.length ? ids : DEFAULT_APPLE_BUNDLE_IDS;
+	}
+
+	/** Checks the token with Apple's keys: signature, expiry, issuer, and that it was made for our app */
+	async verifyAppleIdentityToken(identityToken: string): Promise<JWTPayload | null> {
+		try {
+			const { payload } = await jwtVerify(identityToken, APPLE_KEYS, {
+				issuer: APPLE_ISSUER,
+				audience: this.appleBundleIds(),
+				algorithms: ['RS256'],
+			});
+			return payload;
+		} catch {
+			return null;
+		}
+	}
+
+	// Same as Google: found by Apple id, else joined by email, else created. Apple can hide the
+	// real email behind a relay address; that address is still a working, verified email.
+	async loginWithApple(identityToken: string, name?: string): Promise<{ accessToken: string }> {
+		const payload = await this.verifyAppleIdentityToken(identityToken);
+		if (!payload?.sub) {
+			throw new UnauthorizedException({ message: AUTH_ERROR_MESSAGES.LOGIN.APPLE_FAILED, cause: AUTH_ERROR_CAUSE.INVALID_CREDENTIALS });
+		}
+		const appleId = String(payload.sub);
+
+		let user = await this.userModel.findOne({ appleId });
+		if (user) return { accessToken: this.generateAccessToken(user) };
+
+		// Apple marks the email verified as true or "true"; without one we can't join or create
+		const rawEmail = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+		const emailVerified = payload.email_verified === true || payload.email_verified === 'true';
+		if (!rawEmail || !emailVerified) {
+			throw new UnauthorizedException({ message: AUTH_ERROR_MESSAGES.LOGIN.APPLE_FAILED, cause: AUTH_ERROR_CAUSE.INVALID_CREDENTIALS });
+		}
+		const isPrivate = payload.is_private_email === true || payload.is_private_email === 'true';
+
+		user = await this.linkByEmail(rawEmail, 'appleId', appleId);
+		if (!user) {
+			try {
+				user = await this.userModel.create({
+					email: rawEmail,
+					name: this.appleName(name, rawEmail, isPrivate),
+					appleId,
+					isVerified: true,
+					role: 'user',
+				});
+			} catch (err) {
+				if (err?.code !== 11000) throw err;
+				user = (await this.userModel.findOne({ appleId })) ?? (await this.linkByEmail(rawEmail, 'appleId', appleId));
+				if (!user) throw err;
+			}
+		}
+		return { accessToken: this.generateAccessToken(user) };
+	}
+
+	/** The name Apple gave the app; a hidden-email address's first part is random, so don't use it */
+	private appleName(name: string | undefined, email: string, isPrivate: boolean) {
+		const given = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+		if (given.length >= 3) return given;
+		if (isPrivate) return 'OzSave user';
 		const local = email.split('@')[0];
 		return local.length >= 3 ? local.slice(0, 60) : `${local}-user`;
 	}

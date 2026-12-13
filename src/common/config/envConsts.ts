@@ -19,6 +19,9 @@ export enum EnvVariables {
 	// Comma-separated OAuth client IDs (web, iOS, Android) whose Google sign-in tokens we accept
 	GOOGLE_CLIENT_IDS = 'GOOGLE_CLIENT_IDS',
 
+	// Comma-separated bundle IDs whose Sign in with Apple tokens we accept (defaults to the iOS app's)
+	APPLE_BUNDLE_IDS = 'APPLE_BUNDLE_IDS',
+
 	OPENAI_KEY = 'OPENAI_KEY',
 
 	BREVO_API_KEY = 'BREVO_API_KEY',

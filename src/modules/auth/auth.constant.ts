@@ -27,6 +27,8 @@ export const AUTH_ERROR_MESSAGES = {
         GOOGLE_FAILED: "Couldn't sign in with Google. Try again.",
         GOOGLE_EMAIL_UNVERIFIED: 'Your Google account email isn\'t verified yet. Verify it with Google, then try again.',
         GOOGLE_OTHER_ACCOUNT: 'This email is already linked to a different Google account.',
+        APPLE_FAILED: "Couldn't sign in with Apple. Try again.",
+        APPLE_OTHER_ACCOUNT: 'This email is already linked to a different Apple ID.',
     },
 
     // Change password error messages

@@ -5,7 +5,7 @@ import { CurrentUser } from 'src/common/decorators/user.decorator';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
 import { AuthService } from './services/auth.service';
-import { UserLoginDto, GoogleLoginDto } from './auth.validation';
+import { UserLoginDto, GoogleLoginDto, AppleLoginDto } from './auth.validation';
 import { AUTH_SUCCESS_MESSAGES } from './auth.constant';
 
 @ApiTags('Auth')
@@ -45,6 +45,16 @@ export class AuthController {
 	@ResponseMessage(AUTH_SUCCESS_MESSAGES.LOGIN)
 	async google(@Body() body: GoogleLoginDto) {
 		return await this.authService.loginWithGoogle(body.idToken);
+	}
+
+	// Sign in or sign up with Apple: the app sends the identity token Apple gave it
+	@Post('apple')
+	@HttpCode(200)
+	@ThrottleLogin()
+	@ApiBody({ type: AppleLoginDto })
+	@ResponseMessage(AUTH_SUCCESS_MESSAGES.LOGIN)
+	async apple(@Body() body: AppleLoginDto) {
+		return await this.authService.loginWithApple(body.identityToken, body.name);
 	}
 
 	// Signs this person out on every device, this one included
