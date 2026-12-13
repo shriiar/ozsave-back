@@ -129,19 +129,17 @@ export class SettlementService {
                 if (gone.length) throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this payment can't be changed any more.`);
             }
 
-            // get the balance doc from balance collection 
-            // const existingBalance = await this.balanceModel.findOne({
-            //     house: new Types.ObjectId(user.house),
-            //     from: settlement.fromUser,
-            //     to: settlement.toUser,
-            // }).session(session);
-            // if (!existingBalance) {
-            //     throw new Error("No existing balance to settle");
-            // }
-
-            // if (existingBalance && existingBalance.amountCents < toCents(body.amount)) {
-            //     throw new Error("Settlement amount exceeds existing balance");
-            // }
+            // How much this payment is allowed to settle. The stored balance (from -> to) already has
+            // this payment's current amount subtracted from it, so the ceiling is that balance plus
+            // what this payment covers today — i.e. the debt as it stood before this payment.
+            // Without this, editing a payment could claim to settle far more than is actually owed.
+            const oldAmountCents = Number(settlement.amountCents ?? 0);
+            const currentBalance = await this.balanceModel.findOne({
+                house: new Types.ObjectId(user.house),
+                from: new Types.ObjectId(settlement.fromUser as any),
+                to: new Types.ObjectId(settlement.toUser as any),
+            }).session(session);
+            const availableCents = Number(currentBalance?.amountCents ?? 0) + oldAmountCents;
 
             const oldSnap = {
                 house: new Types.ObjectId(settlement.house as any),
@@ -161,6 +159,7 @@ export class SettlementService {
             if (updateDto.amount != null) {
                 const cents = toCents(updateDto.amount);
                 if (cents <= 0) throw new Error("Invalid request");
+                if (cents > availableCents) throw new Error("Settlement amount exceeds what's still owed");
                 updateDto.amountCents = cents;
                 delete updateDto.amount;
             }
