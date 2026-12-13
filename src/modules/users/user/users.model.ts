@@ -19,8 +19,13 @@ export class User {
 	@Prop({ required: true, unique: true, trim: true, lowercase: true })
 	email: string;
 
-	@Prop({ required: true, minlength: 6 })
-	password: string;
+	// Empty for people who only sign in with Google
+	@Prop({ required: false, minlength: 6 })
+	password?: string;
+
+	/** Google's id for this person ("sub"), set once they sign in with Google */
+	@Prop({ type: String, unique: true, sparse: true, select: false })
+	googleId?: string;
 
 	@Prop({
 		required: false,

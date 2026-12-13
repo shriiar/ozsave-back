@@ -24,6 +24,9 @@ export const AUTH_ERROR_MESSAGES = {
         USER_BLOCKED: 'Your account has been blocked. Please contact support.',
         INVALID_CREDENTIALS: 'You have entered an invalid email or password',
         USER_NOT_VERIFIED: 'Your account verification is pending. Please verify your account.',
+        GOOGLE_FAILED: "Couldn't sign in with Google. Try again.",
+        GOOGLE_EMAIL_UNVERIFIED: 'Your Google account email isn\'t verified yet. Verify it with Google, then try again.',
+        GOOGLE_OTHER_ACCOUNT: 'This email is already linked to a different Google account.',
     },
 
     // Change password error messages

@@ -22,6 +22,14 @@ export class UserSignUpDto {
     name: string;
 }
 
+export class GoogleLoginDto {
+    @ApiProperty({ description: 'The ID token the app got from Google sign-in', required: true })
+    @IsString({ message: 'Google sign-in failed. Try again.' })
+    @IsNotEmpty({ message: 'Google sign-in failed. Try again.' })
+    @MaxLength(4096)
+    idToken: string;
+}
+
 export class UserLoginDto {
     @ApiProperty({ example: 'fahimshriiar@gmail.com', required: true })
     @IsEmail({}, {message: 'Invalid email address'})

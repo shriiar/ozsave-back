@@ -5,6 +5,9 @@ import { User } from 'src/modules/users/user/users.model';
 import { AUTH_ERROR_CAUSE, AUTH_ERROR_MESSAGES, AUTH_SUCCESS_MESSAGES } from '../auth.constant';
 import { comparePassword, hashPassword } from 'src/utils/bcrypt.utils';
 import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
+import { OAuth2Client, TokenPayload } from 'google-auth-library';
+import { EnvVariables } from 'src/common/config/envConsts';
 import { IFullUser, IUser } from 'src/modules/users/user/users.interface';
 import { UserLoginDto, UserSignUpDto } from '../auth.validation';
 import { VerificationService } from 'src/modules/verification/services/verification.service';
@@ -21,8 +24,11 @@ const DUMMY_HASH = hashPassword('no-account-uses-this-password');
 @Injectable()
 export class AuthService {
 
+	private readonly googleClient = new OAuth2Client();
+
 	constructor(
 		@InjectModel(User.name) private readonly userModel: Model<User>,
+		private readonly config: ConfigService,
 		@InjectModel(Verification.name) private readonly verificationModel: Model<Verification>,
 		private readonly jwtService: JwtService,
 		private readonly verificationService: VerificationService,
@@ -140,6 +146,87 @@ export class AuthService {
 			updatedAt: user.updatedAt,
 		}
 		return { accessToken };
+	}
+
+	/** The client IDs (web, iOS, Android) a Google token may be made for */
+	private googleClientIds(): string[] {
+		return String(this.config.get(EnvVariables.GOOGLE_CLIENT_IDS) ?? '')
+			.split(',').map((s) => s.trim()).filter(Boolean);
+	}
+
+	/** Checks the token with Google: signature, expiry, issuer, and that it was made for our app */
+	async verifyGoogleIdToken(idToken: string): Promise<TokenPayload | null> {
+		const audience = this.googleClientIds();
+		if (!audience.length) {
+			console.error('Google sign-in is not set up: GOOGLE_CLIENT_IDS is empty');
+			return null;
+		}
+		try {
+			const ticket = await this.googleClient.verifyIdToken({ idToken, audience });
+			return ticket.getPayload() ?? null;
+		} catch {
+			return null;
+		}
+	}
+
+	// Google has already checked the email, so there's no code to send. The account is found
+	// by Google id, else joined by email, else created.
+	async loginWithGoogle(idToken: string): Promise<{ accessToken: string }> {
+		const payload = await this.verifyGoogleIdToken(idToken);
+		if (!payload?.sub || !payload.email) {
+			throw new UnauthorizedException({ message: AUTH_ERROR_MESSAGES.LOGIN.GOOGLE_FAILED, cause: AUTH_ERROR_CAUSE.INVALID_CREDENTIALS });
+		}
+		if (payload.email_verified !== true) {
+			throw new UnauthorizedException({ message: AUTH_ERROR_MESSAGES.LOGIN.GOOGLE_EMAIL_UNVERIFIED, cause: AUTH_ERROR_CAUSE.INVALID_CREDENTIALS });
+		}
+		const googleId = String(payload.sub);
+		const email = payload.email.toLowerCase();
+
+		let user = await this.userModel.findOne({ googleId });
+		if (!user) user = await this.linkGoogleByEmail(email, googleId);
+		if (!user) {
+			try {
+				user = await this.userModel.create({
+					email,
+					name: this.googleName(payload, email),
+					googleId,
+					isVerified: true,
+					role: 'user',
+				});
+			} catch (err) {
+				// the same person tapped twice: the other request made the account
+				if (err?.code !== 11000) throw err;
+				user = (await this.userModel.findOne({ googleId })) ?? (await this.linkGoogleByEmail(email, googleId));
+				if (!user) throw err;
+			}
+		}
+		return { accessToken: this.generateAccessToken(user) };
+	}
+
+	/** An account with this email gets this Google id; null when there's no such account */
+	private async linkGoogleByEmail(email: string, googleId: string) {
+		const existing = await this.userModel.findOne({ email }).select('+googleId');
+		if (!existing) return null;
+		if (existing.googleId && existing.googleId !== googleId) {
+			throw new UnauthorizedException({ message: AUTH_ERROR_MESSAGES.LOGIN.GOOGLE_OTHER_ACCOUNT, cause: AUTH_ERROR_CAUSE.NOT_ALLOWED });
+		}
+		const update: any = { $set: { googleId, isVerified: true } };
+		if (!existing.isVerified) {
+			// Never verified, so whoever set that password never proved they own this email:
+			// drop it and end any session it made, so the account is the Google owner's alone.
+			update.$unset = { password: 1 };
+			update.$inc = { tokenVersion: 1 };
+			update.$set.pushTokens = [];
+		}
+		return this.userModel.findOneAndUpdate({ _id: existing._id }, update, { new: true });
+	}
+
+	/** Google's name for them; names need 3+ characters, so fall back to the email's first part */
+	private googleName(payload: TokenPayload, email: string) {
+		const name = String(payload.name || payload.given_name || '').trim().slice(0, 60);
+		if (name.length >= 3) return name;
+		const local = email.split('@')[0];
+		return local.length >= 3 ? local.slice(0, 60) : `${local}-user`;
 	}
 
 	private async createUser(email: string, name: string, password: string, session: ClientSession) {

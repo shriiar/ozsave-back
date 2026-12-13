@@ -5,7 +5,7 @@ import { CurrentUser } from 'src/common/decorators/user.decorator';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
 import { AuthService } from './services/auth.service';
-import { UserSignUpDto, UserLoginDto } from './auth.validation';
+import { UserSignUpDto, UserLoginDto, GoogleLoginDto } from './auth.validation';
 import { AUTH_SUCCESS_MESSAGES } from './auth.constant';
 
 @ApiTags('Auth')
@@ -34,6 +34,16 @@ export class AuthController {
 		@Body() body: UserLoginDto
 	) {
 		return await this.authService.login(body);
+	}
+
+	// Sign in or sign up with Google: the app sends the ID token Google gave it
+	@Post('google')
+	@HttpCode(200)
+	@ThrottleLogin()
+	@ApiBody({ type: GoogleLoginDto })
+	@ResponseMessage(AUTH_SUCCESS_MESSAGES.LOGIN)
+	async google(@Body() body: GoogleLoginDto) {
+		return await this.authService.loginWithGoogle(body.idToken);
 	}
 
 	// Signs this person out on every device, this one included

@@ -16,6 +16,9 @@ export enum EnvVariables {
 
 	BCRYPT_SALT_ROUNDS = 'BCRYPT_SALT_ROUNDS',
 
+	// Comma-separated OAuth client IDs (web, iOS, Android) whose Google sign-in tokens we accept
+	GOOGLE_CLIENT_IDS = 'GOOGLE_CLIENT_IDS',
+
 	OPENAI_KEY = 'OPENAI_KEY',
 
 	BREVO_API_KEY = 'BREVO_API_KEY',
