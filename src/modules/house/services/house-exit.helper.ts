@@ -107,6 +107,11 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
         { $set: { house: null } },
         { session },
     );
+    // Payment requests to or from them can't be accepted any more: take them away
+    await balanceModel.db.collection('settlements').deleteMany(
+        { house, open: true, $or: [{ fromUser: member }, { toUser: member }] },
+        { session },
+    );
 }
 
 /** People on a cost or payment who are no longer in the house, with names, for "X has left" messages. */

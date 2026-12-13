@@ -4,7 +4,8 @@
 // apps that honour prefers-color-scheme (Apple Mail, iOS, most phone apps). The code is in the subject
 // so it can be read from the notification.
 
-export type CodeEmailKind = 'signup' | 'reset';
+// 'exists' has no code: it tells someone that a sign-up was tried with the email they already use.
+export type CodeEmailKind = 'signup' | 'reset' | 'exists';
 
 export type CodeEmail = { subject: string; html: string; text: string };
 
@@ -32,6 +33,14 @@ const COPY: Record<CodeEmailKind, {
         ifNotYou: "Didn't ask for this? Ignore this email. Your password stays the same.",
         why: 'You got this because a password reset was asked for this email address.',
     },
+    exists: {
+        subject: () => 'You already have an OzSave account',
+        preheader: () => 'Someone tried to sign up with this email. Nothing changed.',
+        title: 'You already have an account',
+        intro: (name) => `Hi ${name}, someone just tried to create an OzSave account with this email address. You already have one, so nothing changed.`,
+        ifNotYou: 'If it was you, open OzSave and sign in instead. Forgot your password? Tap "Forgot password?" on the sign-in screen. If it wasn\'t you, you can ignore this email.',
+        why: 'You got this because someone tried to sign up with this email address.',
+    },
 };
 
 const FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Roboto,Helvetica,Arial,sans-serif";
@@ -47,9 +56,10 @@ function firstName(name?: string) {
     return first || 'there';
 }
 
-export function codeEmail(kind: CodeEmailKind, opts: { name?: string; code: string; minutes: number }): CodeEmail {
+export function codeEmail(kind: CodeEmailKind, opts: { name?: string; code?: string; minutes?: number }): CodeEmail {
     const c = COPY[kind];
-    const code = String(opts.code);
+    const code = String(opts.code ?? '');
+    const hasCode = kind !== 'exists';
     const spaced = code.length === 6 ? `${code.slice(0, 3)}&nbsp;${code.slice(3)}` : escapeHtml(code);
     const lifetime = `This code works for ${opts.minutes} minutes. Don't share it with anyone. OzSave will never ask you for it.`;
 
@@ -79,7 +89,7 @@ export function codeEmail(kind: CodeEmailKind, opts: { name?: string; code: stri
 </style>
 </head>
 <body class="oz-page" style="margin:0;padding:0;background-color:#F2F2F7;-webkit-text-size-adjust:100%;">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">${escapeHtml(c.preheader(opts.minutes))}&#8199;&#65279;&#847;&#8199;&#65279;&#847;&#8199;&#65279;&#847;&#8199;&#65279;&#847;</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">${escapeHtml(c.preheader(opts.minutes ?? 0))}&#8199;&#65279;&#847;&#8199;&#65279;&#847;&#8199;&#65279;&#847;&#8199;&#65279;&#847;</div>
 <table role="presentation" class="oz-page" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F2F2F7;">
 <tr><td align="center" style="padding:32px 16px;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:480px;">
@@ -92,12 +102,12 @@ export function codeEmail(kind: CodeEmailKind, opts: { name?: string; code: stri
     <tr><td class="oz-card oz-card-pad" style="background-color:#FFFFFF;border-radius:16px;padding:32px 28px;">
       <h1 class="oz-strong" style="margin:0 0 10px;font-family:${FONT};font-size:22px;line-height:1.3;font-weight:700;color:#1C1C1E;">${escapeHtml(c.title)}</h1>
       <p class="oz-body" style="margin:0 0 22px;font-family:${FONT};font-size:16px;line-height:1.55;color:#3C3C43;">${escapeHtml(c.intro(firstName(opts.name)))}</p>
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+      ${hasCode ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
         <td class="oz-codebox" align="center" style="background-color:#F2F2F7;border-radius:12px;padding:18px 8px;">
           <span class="oz-strong oz-code" style="font-family:${MONO};font-size:34px;line-height:1.2;font-weight:600;letter-spacing:8px;color:#1C1C1E;">${spaced}</span>
         </td>
       </tr></table>
-      <p class="oz-muted" style="margin:16px 0 0;font-family:${FONT};font-size:13px;line-height:1.5;color:#8E8E93;">${escapeHtml(lifetime)}</p>
+      <p class="oz-muted" style="margin:16px 0 0;font-family:${FONT};font-size:13px;line-height:1.5;color:#8E8E93;">${escapeHtml(lifetime)}</p>` : ''}
       <div class="oz-rule" style="height:1px;line-height:1px;font-size:1px;background-color:#E5E5EA;margin:22px 0 16px;">&nbsp;</div>
       <p class="oz-muted" style="margin:0;font-family:${FONT};font-size:13px;line-height:1.5;color:#8E8E93;">${escapeHtml(c.ifNotYou)}</p>
     </td></tr>
@@ -118,10 +128,7 @@ export function codeEmail(kind: CodeEmailKind, opts: { name?: string; code: stri
         '',
         c.intro(firstName(opts.name)),
         '',
-        `Your code: ${code}`,
-        '',
-        lifetime,
-        '',
+        ...(hasCode ? [`Your code: ${code}`, '', lifetime, ''] : []),
         c.ifNotYou,
         '',
         `OzSave · ${c.why}`,

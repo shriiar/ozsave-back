@@ -1,16 +1,25 @@
+// Settling up works as a request:
+//   1. The person who owes money says they paid (a request). Balances don't change yet.
+//   2. The person being paid accepts it (now the balance changes) or rejects it.
+//   3. A pending or rejected request is still the payer's: they can change the amount
+//      and send it again, or cancel it. Only one open request per pair at a time.
+// Both people get a notification at every step.
 import { NotificationService } from 'src/modules/notification/services/notification.service';
 import { formerMembers, joinNames } from 'src/modules/house/services/house-exit.helper';
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import mongoose, { Model, Types } from 'mongoose';
-import { CommonService } from 'src/common/services/common.service';
+import mongoose, { ClientSession, Model, Types } from 'mongoose';
 import { BalanceService } from 'src/modules/balance/services/balance.service';
 import { House } from 'src/modules/house/house.model';
 import { IUser } from 'src/modules/users/user/users.interface';
+import { User } from 'src/modules/users/user/users.model';
 import { AddSettlementDto, EditSettlementDto } from '../settlement.validation';
 import { toCents } from 'src/utils';
-import { Settlement } from '../settlement.model';
+import { SETTLEMENT_STATUS, Settlement } from '../settlement.model';
 import { Balance } from 'src/modules/balance/balance.model';
+
+const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const oid = (id: any) => new Types.ObjectId(String(id?._id ?? id));
 
 @Injectable()
 export class SettlementService {
@@ -19,235 +28,230 @@ export class SettlementService {
         @InjectModel(Settlement.name) private readonly settlementModel: Model<Settlement>,
         @InjectModel(House.name) private readonly houseModel: Model<House>,
         @InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
+        @InjectModel(User.name) private readonly userModel: Model<User>,
         @InjectConnection() private readonly connection: mongoose.Connection,
         private readonly balanceService: BalanceService,
-        private readonly commonService: CommonService,
         private readonly notify: NotificationService,
     ) { }
 
+    /* ------------------------------ helpers ------------------------------ */
+
+    private async bothInHouse(houseId: any, a: Types.ObjectId, b: Types.ObjectId, session?: ClientSession) {
+        const house = await this.houseModel
+            .findOne({ _id: oid(houseId), members: { $all: [a, b] } })
+            .select('_id')
+            .session(session ?? null)
+            .lean();
+        return !!house;
+    }
+
+    /** What `from` still owes `to` in this house, in cents */
+    private async owedCents(houseId: any, from: Types.ObjectId, to: Types.ObjectId, session?: ClientSession) {
+        const bal = await this.balanceModel.findOne({ house: oid(houseId), from, to }).session(session ?? null).lean();
+        return Number(bal?.amountCents ?? 0);
+    }
+
+    private async nameOf(id: any) {
+        const u = await this.userModel.findById(oid(id)).select('name').lean();
+        return String(u?.name ?? '').trim().split(/\s+/)[0] || 'them';
+    }
+
+    private checkAmount(amount: number, owed: number, toName: string) {
+        const cents = toCents(amount);
+        if (cents <= 0) throw new Error('Invalid request');
+        if (owed <= 0) throw new Error(`You don't owe ${toName} anything right now.`);
+        if (cents > owed) throw new Error(`That's more than you owe ${toName} (${money(owed)}).`);
+        return cents;
+    }
+
+    /* ------------------------------ requests ------------------------------ */
+
+    /** The payer says they paid: makes a request for the other person to accept. */
     async addSettlement(body: AddSettlementDto, user: IUser) {
-        const session = await this.connection.startSession();
+        const fromUser = oid(user._id);
+        const toUser = oid(body.payTo);
+        if (fromUser.equals(toUser)) throw new Error('Invalid request');
+        if (!(await this.bothInHouse(user.house, fromUser, toUser))) {
+            throw new Error("That person isn't in the house any more. Refresh and try again.");
+        }
+
+        const toName = await this.nameOf(toUser);
+        const open = await this.settlementModel.findOne({ fromUser, toUser, open: true }).lean();
+        if (open) {
+            throw new Error(`You already sent ${toName} a payment of ${money(open.amountCents)}. Change that one instead.`);
+        }
+        const amountCents = this.checkAmount(body.amount, await this.owedCents(user.house, fromUser, toUser), toName);
+
+        let doc;
         try {
-            session.startTransaction();
-
-            const fromUser = new Types.ObjectId(user._id);
-            const toUser = new Types.ObjectId(body.payTo);
-
-            if (fromUser.equals(toUser)) throw new Error("Invalid request");
-
-            // Validate membership (same style as cost)
-            const [res] = await this.houseModel
-                .aggregate([
-                    {
-                        $match: {
-                            _id: new Types.ObjectId(user.house),
-                            members: {
-                                $all: [
-                                    fromUser,
-                                    toUser,
-                                ],
-                            },
-                        },
-                    },
-                ])
-                .session(session);
-            if (!res) throw new Error("That person isn't in the house any more. Refresh and try again.");
-
-            const amountCents = toCents(body.amount);
-            if (amountCents <= 0) throw new Error("Invalid request");
-
-            // get the balance doc from balance collection 
-            const existingBalance = await this.balanceModel.findOne({
-                house: new Types.ObjectId(user.house),
-                from: fromUser,
-                to: toUser,
-            }).session(session);
-            if (!existingBalance) {
-                throw new Error("No existing balance to settle");
-            }
-
-            if (existingBalance && existingBalance.amountCents < amountCents) {
-                throw new Error("Settlement amount exceeds existing balance");
-            }
-
-            const doc = new this.settlementModel({
-                _id: new Types.ObjectId(),
-                house: new Types.ObjectId(user.house),
+            doc = await this.settlementModel.create({
+                house: oid(user.house),
                 fromUser,
                 toUser,
                 amountCents,
                 date: new Date(),
-                note: body.notes ?? null,
-
-                addedBy: new Types.ObjectId(user._id),
-                updatedBy: new Types.ObjectId(user._id),
+                note: body.notes?.trim() || null,
+                status: SETTLEMENT_STATUS.pending,
+                open: true,
+                addedBy: fromUser,
+                updatedBy: fromUser,
             });
-            await doc.save({ session });
-
-            // balances
-            await this.balanceService.applyForAdd(
-                {
-                    house: doc.house,
-                    paidBy: doc.fromUser,
-                    sharedBy: [doc.toUser] as any,
-                    amountCents: amountCents,
-                },
-                session
-            );
-
-            await this.balanceService.compactHouseBalances(user.house, session);
-
-            await session.commitTransaction();
-            this.notify.settlementAdded(user, doc.toUser as any, Number(doc.amountCents));
-            return doc;
-        } catch (e) {
-            await session.abortTransaction();
-            throw e;
-        } finally {
-            session.endSession();
+        } catch (err) {
+            // two taps at once: the unique index lets only one through
+            if (err?.code === 11000) throw new Error(`You already sent ${toName} a payment. Change that one instead.`);
+            throw err;
         }
+
+        this.notify.settlementRequested(user, toUser, amountCents);
+        return doc;
     }
 
+    /** The payer changes a pending or rejected request; it goes back to pending. */
     async editSettlement(settlementId: string, body: EditSettlementDto, user: IUser) {
+        const me = oid(user._id);
+        const s = await this.settlementModel.findOne({ _id: oid(settlementId), house: oid(user.house), fromUser: me });
+        if (!s) throw new Error('Invalid request');
+        if (!s.open) throw new Error(`This payment is already confirmed, so it can't be changed.`);
 
-        const session = await this.connection.startSession();
-        try {
-
-            session.startTransaction();
-
-            const settlement = await this.settlementModel.findOne({
-                _id: new Types.ObjectId(settlementId),
-                house: new Types.ObjectId(user.house),
-            }).session(session);
-            if (!settlement) throw new Error("Invalid request");
-
-            if (!new Types.ObjectId(settlement.fromUser as any).equals(new Types.ObjectId(user._id))) {
-                throw new Error("Invalid request");
-            }
-
-            // a payment with someone who left can't change: it would reopen a balance nobody can settle
-            {
-                const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
-                const gone = await formerMembers(this.connection, (houseDoc?.members ?? []) as Types.ObjectId[], [settlement.fromUser as any, settlement.toUser as any], session);
-                if (gone.length) throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this payment can't be changed any more.`);
-            }
-
-            // How much this payment is allowed to settle. The stored balance (from -> to) already has
-            // this payment's current amount subtracted from it, so the ceiling is that balance plus
-            // what this payment covers today — i.e. the debt as it stood before this payment.
-            // Without this, editing a payment could claim to settle far more than is actually owed.
-            const oldAmountCents = Number(settlement.amountCents ?? 0);
-            const currentBalance = await this.balanceModel.findOne({
-                house: new Types.ObjectId(user.house),
-                from: new Types.ObjectId(settlement.fromUser as any),
-                to: new Types.ObjectId(settlement.toUser as any),
-            }).session(session);
-            const availableCents = Number(currentBalance?.amountCents ?? 0) + oldAmountCents;
-
-            const oldSnap = {
-                house: new Types.ObjectId(settlement.house as any),
-                paidBy: new Types.ObjectId(settlement.fromUser as any),
-                sharedBy: [settlement.toUser as any],
-                amountCents: Number(settlement.amountCents ?? 0),
-            };
-
-            const updateDto: any = this.commonService.buildUpdateFields<EditSettlementDto>(
-                body,
-                settlement as any,
-            );
-            if (!updateDto) throw new Error("No fields to update");
-
-            if (updateDto.payTo) delete updateDto.payTo;
-
-            if (updateDto.amount != null) {
-                const cents = toCents(updateDto.amount);
-                if (cents <= 0) throw new Error("Invalid request");
-                if (cents > availableCents) throw new Error("Settlement amount exceeds what's still owed");
-                updateDto.amountCents = cents;
-                delete updateDto.amount;
-            }
-
-            if (updateDto.notes !== undefined) {
-                updateDto.notes = updateDto.notes?.trim?.() ?? updateDto.notes;
-                if (updateDto.notes === "") updateDto.notes = null;
-            }
-
-            Object.assign(settlement, updateDto, {
-                updatedBy: new Types.ObjectId(user._id),
-                updatedAt: new Date(),
-            });
-
-            // return
-
-            await settlement.save({ session });
-
-            const newSnap = {
-                house: new Types.ObjectId(settlement.house as any),
-                paidBy: new Types.ObjectId(settlement.fromUser as any),
-                sharedBy: [settlement.toUser as any],
-                amountCents: Number(settlement.amountCents ?? 0),
-            };
-
-            // balances: reverse old effect, apply new effect
-            await this.balanceService.applyForEdit(oldSnap, newSnap, session);
-            await this.balanceService.compactHouseBalances(user.house, session);
-
-            await session.commitTransaction();
-            this.notify.settlementEdited(user, settlement.toUser as any, oldAmountCents, Number(settlement.amountCents));
-            return settlement;
-        } catch (e) {
-            await session.abortTransaction();
-            throw e;
-        } finally {
-            session.endSession();
+        const toName = await this.nameOf(s.toUser);
+        const before = s.amountCents;
+        if (body.amount !== undefined && body.amount !== null) {
+            s.amountCents = this.checkAmount(body.amount, await this.owedCents(user.house, me, s.toUser as any), toName);
         }
+        if (body.notes !== undefined) s.note = body.notes?.trim() || null;
+        const wasRejected = s.status === SETTLEMENT_STATUS.rejected;
+        s.status = SETTLEMENT_STATUS.pending;
+        s.respondedAt = null;
+        s.updatedBy = me;
+        await s.save();
+
+        this.notify.settlementResent(user, s.toUser as any, before, s.amountCents, wasRejected);
+        return s;
     }
 
+    /**
+     * The payer cancels a pending or rejected request, or removes a confirmed payment
+     * (which puts that amount back on what they owe).
+     */
     async deleteSettlement(settlementId: string, user: IUser) {
+        const me = oid(user._id);
+        const existing = await this.settlementModel.findOne({ _id: oid(settlementId), house: oid(user.house), fromUser: me }).lean();
+        if (!existing) throw new Error('Invalid request');
+
+        // a request that never counted: just take it away
+        if (existing.open) {
+            await this.settlementModel.deleteOne({ _id: existing._id, open: true });
+            if (existing.status === SETTLEMENT_STATUS.pending) this.notify.settlementCancelled(user, existing.toUser as any, existing.amountCents);
+            return;
+        }
 
         const session = await this.connection.startSession();
         try {
-
             session.startTransaction();
-
-            // get the doc first so we can reverse its effect
-            const existing = await this.settlementModel.findOne({
-                _id: new Types.ObjectId(settlementId),
-                house: new Types.ObjectId(user.house),
-            }).session(session);
-            if (!existing) throw new Error('Invalid request');
-
-            // a payment with someone who left can't change: it would reopen a balance nobody can settle
-            {
-                const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
-                const gone = await formerMembers(this.connection, (houseDoc?.members ?? []) as Types.ObjectId[], [existing.fromUser as any, existing.toUser as any], session);
-                if (gone.length) throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this payment can't be deleted any more.`);
-            }
+            const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
+            const gone = await formerMembers(this.connection, (houseDoc?.members ?? []) as Types.ObjectId[], [existing.fromUser as any, existing.toUser as any], session);
+            if (gone.length) throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this payment can't be deleted any more.`);
 
             const deleted = await this.settlementModel.findOneAndDelete({ _id: existing._id }).session(session);
             if (!deleted) throw new Error('Invalid request');
-
             await this.balanceService.applyForRemove(
-                {
-                    house: deleted.house,
-                    paidBy: deleted.fromUser,
-                    sharedBy: [deleted.toUser] as any,
-                    amountCents: deleted.amountCents,
-                },
-                session
+                { house: deleted.house, paidBy: deleted.fromUser, sharedBy: [deleted.toUser] as any, amountCents: deleted.amountCents },
+                session,
             );
-
-            // compact after delete
             await this.balanceService.compactHouseBalances(user.house, session);
-
             await session.commitTransaction();
-            const other = String(deleted.fromUser) === String(user._id) ? deleted.toUser : deleted.fromUser;
-            this.notify.settlementDeleted(user, other as any, Number(deleted.amountCents));
+            this.notify.settlementDeleted(user, deleted.toUser as any, Number(deleted.amountCents));
         } catch (error) {
             await session.abortTransaction();
             throw error;
         } finally {
             session.endSession();
         }
+    }
+
+    /* ---------------------- the person being paid ---------------------- */
+
+    /** Accepting is what changes the balance. */
+    async acceptSettlement(settlementId: string, user: IUser) {
+        const me = oid(user._id);
+        const session = await this.connection.startSession();
+        try {
+            session.startTransaction();
+            // claim it in one step so two taps can't both apply it
+            const s = await this.settlementModel.findOneAndUpdate(
+                { _id: oid(settlementId), house: oid(user.house), toUser: me, status: SETTLEMENT_STATUS.pending },
+                { $set: { status: SETTLEMENT_STATUS.accepted, respondedAt: new Date(), updatedBy: me }, $unset: { open: 1 } },
+                { new: true, session },
+            );
+            if (!s) throw new Error('This payment is no longer waiting for you. Refresh and try again.');
+
+            const fromName = await this.nameOf(s.fromUser);
+            if (!(await this.bothInHouse(user.house, s.fromUser as any, me, session))) {
+                throw new Error(`${fromName} isn't in the house any more.`);
+            }
+            const owed = await this.owedCents(user.house, s.fromUser as any, me, session);
+            if (s.amountCents > owed) {
+                throw new Error(`${fromName} only owes you ${money(owed)} now. Reject this one and ask them to send the right amount.`);
+            }
+
+            await this.balanceService.applyForAdd(
+                { house: s.house, paidBy: s.fromUser, sharedBy: [s.toUser] as any, amountCents: s.amountCents },
+                session,
+            );
+            await this.balanceService.compactHouseBalances(user.house, session);
+            await session.commitTransaction();
+
+            this.notify.settlementAccepted(user, s.fromUser as any, s.amountCents);
+            return s;
+        } catch (error) {
+            await session.abortTransaction();
+            // tapped twice: the other tap is already handling it
+            if (error?.code === 112 || error?.hasErrorLabel?.('TransientTransactionError')) {
+                throw new Error('This payment is no longer waiting for you. Refresh and try again.');
+            }
+            throw error;
+        } finally {
+            session.endSession();
+        }
+    }
+
+    /** Rejecting leaves balances alone; the payer can change it and send it again, or cancel it. */
+    async rejectSettlement(settlementId: string, user: IUser) {
+        const me = oid(user._id);
+        const s = await this.settlementModel.findOneAndUpdate(
+            { _id: oid(settlementId), house: oid(user.house), toUser: me, status: SETTLEMENT_STATUS.pending },
+            { $set: { status: SETTLEMENT_STATUS.rejected, respondedAt: new Date(), updatedBy: me } },
+            { new: true },
+        );
+        if (!s) throw new Error('This payment is no longer waiting for you. Refresh and try again.');
+        this.notify.settlementRejected(user, s.fromUser as any, s.amountCents);
+        return s;
+    }
+
+    /** Requests waiting for me, and my own requests that are still open. */
+    async myRequests(user: IUser) {
+        if (!user.house) return { incoming: [], outgoing: [] };
+        const me = oid(user._id);
+        const house = oid(user.house);
+        const [incoming, outgoing] = await Promise.all([
+            this.settlementModel.find({ house, toUser: me, status: SETTLEMENT_STATUS.pending }).sort({ updatedAt: -1 })
+                .populate('fromUser', 'name').lean(),
+            this.settlementModel.find({ house, fromUser: me, open: true }).sort({ updatedAt: -1 })
+                .populate('toUser', 'name').lean(),
+        ]);
+        const shape = (s: any, otherKey: 'fromUser' | 'toUser') => ({
+            _id: s._id,
+            status: s.status,
+            amountCents: s.amountCents,
+            amount: Number((s.amountCents / 100).toFixed(2)),
+            note: s.note ?? null,
+            sentAt: s.updatedAt,
+            respondedAt: s.respondedAt ?? null,
+            other: { _id: s[otherKey]?._id ?? s[otherKey], name: s[otherKey]?.name ?? '' },
+        });
+        return {
+            incoming: incoming.map((s) => shape(s, 'fromUser')),
+            outgoing: outgoing.map((s) => shape(s, 'toUser')),
+        };
     }
 }

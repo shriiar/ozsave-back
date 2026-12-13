@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Param, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
 import { RolesGuard } from 'src/guards/roles.guard';
@@ -25,7 +25,7 @@ export class SettlementController {
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
     @ApiBody({ type: AddSettlementDto })
-    @ResponseMessage("Settled up successfully")
+    @ResponseMessage("Payment sent for them to confirm")
     async settleUp(
         @Body() body: AddSettlementDto,
         @CurrentUser() user: IUser
@@ -37,7 +37,7 @@ export class SettlementController {
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
     @ApiBody({ type: EditSettlementDto })
-    @ResponseMessage("Settlement edited successfully")
+    @ResponseMessage("Payment updated and sent again")
     async editSettlement(
         @Param('id', ValidateMongoId) id: string,
         @Body() body: EditSettlementDto,
@@ -49,11 +49,36 @@ export class SettlementController {
     @Delete('delete/:id')
     @UseGuards(RolesGuard)
     @Roles(USER_ROLE.user, USER_ROLE.admin)
-    @ResponseMessage("Settlement deleted successfully")
+    @ResponseMessage("Payment removed")
     async deleteSettlement(
         @Param('id', ValidateMongoId) id: string,
         @CurrentUser() user: IUser
     ) {
         return await this.settlementService.deleteSettlement(id, user);
+    }
+
+    // payments waiting for me to accept, and mine still waiting or rejected
+    @Get('requests')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage("Payment requests")
+    async requests(@CurrentUser() user: IUser) {
+        return await this.settlementService.myRequests(user);
+    }
+
+    @Put(':id/accept')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage("Payment accepted")
+    async accept(@Param('id', ValidateMongoId) id: string, @CurrentUser() user: IUser) {
+        return await this.settlementService.acceptSettlement(id, user);
+    }
+
+    @Put(':id/reject')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage("Payment rejected")
+    async reject(@Param('id', ValidateMongoId) id: string, @CurrentUser() user: IUser) {
+        return await this.settlementService.rejectSettlement(id, user);
     }
 }

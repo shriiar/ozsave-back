@@ -62,6 +62,10 @@ export class User {
 	@Prop({ type: [Date], default: [], select: false })
 	resetSends: Date[];
 
+	/** Last "someone tried to sign up with your email" email, so it goes out at most once an hour */
+	@Prop({ type: Date, default: null, select: false })
+	signupNoticeAt: Date | null;
+
 	/** Expo push tokens of the phones this person is signed in on (a token belongs to one account at a time) */
 	@Prop({
 		type: [{ token: { type: String, required: true }, platform: { type: String, default: null }, updatedAt: { type: Date, default: Date.now } }],

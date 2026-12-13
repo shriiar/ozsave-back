@@ -3,6 +3,16 @@ import mongoose, { Document, Types } from "mongoose";
 
 export type SettlementDocument = Settlement & Document;
 
+// A payment starts as a request from the person paying. It only changes balances
+// once the person being paid accepts it. Payments from before requests existed have
+// no status and count as accepted.
+export const SETTLEMENT_STATUS = {
+  pending: "pending",
+  accepted: "accepted",
+  rejected: "rejected",
+} as const;
+export type SettlementStatus = (typeof SETTLEMENT_STATUS)[keyof typeof SETTLEMENT_STATUS];
+
 @Schema({ timestamps: true, autoIndex: true })
 export class Settlement {
   @Prop({
@@ -44,6 +54,17 @@ export class Settlement {
   @Prop({ type: mongoose.Schema.Types.ObjectId, ref: "User", required: true })
   updatedBy: Types.ObjectId;
 
+  @Prop({ type: String, enum: Object.values(SETTLEMENT_STATUS), default: SETTLEMENT_STATUS.accepted, index: true })
+  status: SettlementStatus;
+
+  /** true while the request is pending or rejected (still the payer's to change or cancel); one per pair */
+  @Prop({ type: Boolean, default: undefined })
+  open?: boolean;
+
+  /** when the person being paid accepted or rejected it */
+  @Prop({ type: Date, default: null })
+  respondedAt?: Date | null;
+
   createdAt: Date;
   updatedAt: Date;
 }
@@ -76,3 +97,8 @@ SettlementSchema.index(
 SettlementSchema.index({ house: 1, date: -1 });
 SettlementSchema.index({ house: 1, fromUser: 1, date: -1 });
 SettlementSchema.index({ house: 1, toUser: 1, date: -1 });
+// at most one open request from one person to another
+SettlementSchema.index(
+  { fromUser: 1, toUser: 1 },
+  { unique: true, partialFilterExpression: { open: true }, name: "settlement_one_open_request" }
+);

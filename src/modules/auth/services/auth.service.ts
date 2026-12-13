@@ -30,57 +30,68 @@ export class AuthService {
 		@InjectConnection() private readonly connection: mongoose.Connection,
 	) { }
 
+	// Sign-up never says whether the email is taken: new or not, the reply is the same and
+	// takes the same work (look the email up, hash the password); everything else happens
+	// after the reply. A new email gets an account and a code. An unverified account gets a
+	// fresh code (same limits as "Resend code"). A verified account's owner gets an email
+	// saying someone tried to sign up with it (at most once an hour).
 	async signUp(body: UserSignUpDto) {
+		const email = body.email.toLowerCase();
+		const existing = await this.userModel.findOne({ email }).select('+signupNoticeAt').lean();
+		const hashedPassword = await hashPassword(body.password);
 
+		const work = existing
+			? this.onSignupForTakenEmail(existing)
+			: this.createAccount(email, body.name, hashedPassword);
+		work.catch((err) => console.error('Sign-up follow-up failed:', err?.message ?? err));
+
+		return { message: "Signup successful. Verification email sent." };
+	}
+
+	private async createAccount(email: string, name: string, hashedPassword: string) {
 		const session = await this.connection.startSession();
 		let newUser;
 		let code;
-
 		try {
 			session.startTransaction();
-
-			const email = body.email.toLowerCase();
-
-			const exists = await this.userModel.findOne({ email });
-			if (exists) throw new UnauthorizedException("Email exists");
-
-			const hashedPassword = await hashPassword(body.password);
-
-			newUser = await this.createUser(email, body.name, hashedPassword, session);
-
-			// save verification BEFORE email
+			newUser = await this.createUser(email, name, hashedPassword, session);
 			code = await this.verificationService.sendVerificationEmail(newUser, session);
-
 			await session.commitTransaction();
 		} catch (err) {
 			await session.abortTransaction();
+			if (err?.code === 11000) return; // the same email signed up twice at once: one account is enough
 			throw err;
 		} finally {
 			session.endSession();
 		}
+		// If this fails the account stays unverified, and "Resend code" sends another
+		const mail = codeEmail('signup', { name: newUser.name, code, minutes: VERIFICATION_CODE_TTL_MS / 60000 });
+		await this.emailService.sendEmail({
+			toEmail: newUser.email,
+			toName: newUser.name,
+			subject: mail.subject,
+			htmlContent: mail.html,
+			textContent: mail.text,
+		});
+	}
 
-		// AFTER COMMIT (safe)
-		try {
-			const mail = codeEmail('signup', { name: newUser.name, code, minutes: VERIFICATION_CODE_TTL_MS / 60000 });
-			await this.emailService.sendEmail({
-				toEmail: newUser.email,
-				toName: newUser.name,
-				subject: mail.subject,
-				htmlContent: mail.html,
-				textContent: mail.text,
-				// no templateId
-			  });
-		} catch (emailErr) {
-			console.error("Email failed after commit:", emailErr);
-
-			// rollback manually to keep DB clean
-			await this.verificationModel.deleteMany({ user: newUser._id });
-			await this.userModel.deleteOne({ _id: newUser._id });
-
-			throw new Error("VERIFICATION_EMAIL_FAILED");
+	private async onSignupForTakenEmail(user: any) {
+		if (!user.isVerified) {
+			// they probably never finished signing up: send a new code (its own limits apply)
+			await this.verificationService.resendVerification(user.email);
+			return;
 		}
-
-		return { message: "Signup successful. Verification email sent." };
+		const last = user.signupNoticeAt ? new Date(user.signupNoticeAt).getTime() : 0;
+		if (Date.now() - last < 60 * 60 * 1000) return;
+		await this.userModel.updateOne({ _id: user._id }, { $set: { signupNoticeAt: new Date() } });
+		const mail = codeEmail('exists', { name: user.name });
+		await this.emailService.sendEmail({
+			toEmail: user.email,
+			toName: user.name,
+			subject: mail.subject,
+			htmlContent: mail.html,
+			textContent: mail.text,
+		});
 	}
 
 	async login(body: UserLoginDto): Promise<{ accessToken: string }> {

@@ -314,20 +314,32 @@ export class NotificationService {
     }
 
     /* --------------------------- settling up --------------------------- */
-    // The other person always hears about a payment, so nobody can quietly record,
-    // change or remove one.
+    // Paying back is a request the other person accepts or rejects, and both sides
+    // hear about every step, so nobody can quietly record or change a payment.
 
-    settlementAdded(actor: Actor, toUser: Id, cents: number) {
-        this.fire([{ to: toUser, title: `${firstName(actor.name)} paid you back ${money(cents)}`, body: 'Your balance with them is updated.', data: { type: 'settlement' } }]);
+    settlementRequested(payer: Actor, to: Id, cents: number) {
+        this.fire([{ to, title: `${firstName(payer.name)} says they paid you ${money(cents)}`, body: 'Accept it if you got the money. Your balance only changes once you do.', data: { type: 'settlement' } }]);
     }
 
-    settlementEdited(actor: Actor, otherUser: Id, beforeCents: number, afterCents: number) {
-        if (beforeCents === afterCents) return;
-        this.fire([{ to: otherUser, title: `${firstName(actor.name)} changed a payment`, body: `${money(beforeCents)} is now ${money(afterCents)}.`, data: { type: 'settlement' } }]);
+    settlementResent(payer: Actor, to: Id, beforeCents: number, afterCents: number, wasRejected: boolean) {
+        const what = beforeCents === afterCents ? money(afterCents) : `${money(afterCents)} (was ${money(beforeCents)})`;
+        this.fire([{ to, title: `${firstName(payer.name)} ${wasRejected ? 'sent the payment again' : 'changed the payment'}: ${what}`, body: 'Accept it if you got the money.', data: { type: 'settlement' } }]);
     }
 
-    settlementDeleted(actor: Actor, otherUser: Id, cents: number) {
-        this.fire([{ to: otherUser, title: `${firstName(actor.name)} removed a payment`, body: `The ${money(cents)} payment no longer counts, so your balance changed.`, data: { type: 'settlement' } }]);
+    settlementCancelled(payer: Actor, to: Id, cents: number) {
+        this.fire([{ to, title: `${firstName(payer.name)} cancelled a ${money(cents)} payment`, body: 'Nothing changed in your balance.', data: { type: 'settlement' } }]);
+    }
+
+    settlementAccepted(receiver: Actor, payer: Id, cents: number) {
+        this.fire([{ to: payer, title: `${firstName(receiver.name)} confirmed your ${money(cents)} payment`, body: 'Your balance is updated.', data: { type: 'settlement' } }]);
+    }
+
+    settlementRejected(receiver: Actor, payer: Id, cents: number) {
+        this.fire([{ to: payer, title: `${firstName(receiver.name)} didn't confirm your ${money(cents)} payment`, body: 'You can change it and send it again, or cancel it.', data: { type: 'settlement' } }]);
+    }
+
+    settlementDeleted(payer: Actor, to: Id, cents: number) {
+        this.fire([{ to, title: `${firstName(payer.name)} removed a ${money(cents)} payment`, body: 'They owe you that amount again.', data: { type: 'settlement' } }]);
     }
 
     joinApproved(userId: Id, houseName: string, admin: Actor) {
