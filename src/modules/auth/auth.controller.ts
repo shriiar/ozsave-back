@@ -1,11 +1,11 @@
-import { ThrottleLogin, ThrottleSignUp } from 'src/common/throttle/throttle';
+import { ThrottleLogin } from 'src/common/throttle/throttle';
 import { Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
 import { CurrentUser } from 'src/common/decorators/user.decorator';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
 import { AuthService } from './services/auth.service';
-import { UserSignUpDto, UserLoginDto, GoogleLoginDto } from './auth.validation';
+import { UserLoginDto, GoogleLoginDto } from './auth.validation';
 import { AUTH_SUCCESS_MESSAGES } from './auth.constant';
 
 @ApiTags('Auth')
@@ -16,15 +16,16 @@ export class AuthController {
 		private authService: AuthService,
 	) { }
 
-	@Post('signUp')
-	@ThrottleSignUp()
-	@ApiBody({ type: UserSignUpDto })
-	@ResponseMessage(AUTH_SUCCESS_MESSAGES.REGISTER)
-	async register(
-		@Body() body: UserSignUpDto
-	) {
-		return await this.authService.signUp(body);
-	}
+	// Email and password sign-up is turned off: new accounts come from Google or Apple sign-in.
+	// @Post('signUp')
+	// @ThrottleSignUp()
+	// @ApiBody({ type: UserSignUpDto })
+	// @ResponseMessage(AUTH_SUCCESS_MESSAGES.REGISTER)
+	// async register(
+	// 	@Body() body: UserSignUpDto
+	// ) {
+	// 	return await this.authService.signUp(body);
+	// }
 
 	@Post('login')
 	@ThrottleLogin()

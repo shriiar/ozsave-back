@@ -23,7 +23,7 @@ export const AUTH_ERROR_MESSAGES = {
         USER_DELETED: 'Your account has been deleted. Please contact support.',
         USER_BLOCKED: 'Your account has been blocked. Please contact support.',
         INVALID_CREDENTIALS: 'You have entered an invalid email or password',
-        USER_NOT_VERIFIED: 'Your account verification is pending. Please verify your account.',
+        USER_NOT_VERIFIED: "This email was never verified. Use Continue with Google to sign in.",
         GOOGLE_FAILED: "Couldn't sign in with Google. Try again.",
         GOOGLE_EMAIL_UNVERIFIED: 'Your Google account email isn\'t verified yet. Verify it with Google, then try again.',
         GOOGLE_OTHER_ACCOUNT: 'This email is already linked to a different Google account.',
