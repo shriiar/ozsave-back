@@ -1,3 +1,4 @@
+import { canChangeShared, NOT_YOURS_TO_CHANGE } from 'src/common/utils/can-change';
 import { formerMembers, joinNames } from 'src/modules/house/services/house-exit.helper';
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
@@ -497,6 +498,7 @@ export class CostService {
 
             const cost = await this.costModel.findOne(costScope(costId, user)).session(session);
             if (!cost) throw new Error('Invalid request');
+            if (!canChangeShared(cost as any, user)) throw new Error(NOT_YOURS_TO_CHANGE);
 
             const targetPaidBy = body.paidBy
                 ? new Types.ObjectId(body.paidBy)
@@ -666,6 +668,7 @@ export class CostService {
             // get the doc first so we can reverse its effect
             const existing = await this.costModel.findOne(costScope(costId, user)).session(session);
             if (!existing) throw new Error('Invalid request');
+            if (!canChangeShared(existing as any, user)) throw new Error(NOT_YOURS_TO_CHANGE);
 
             // deleting would give someone who left a balance nobody can settle (not possible for a personal cost)
             const houseDoc = existing.house

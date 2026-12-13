@@ -1,3 +1,4 @@
+import { canChangeShared, NOT_YOURS_TO_CHANGE } from 'src/common/utils/can-change';
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
@@ -768,6 +769,7 @@ export class BillingService {
             if (!billing) {
                 throw new Error('Invalid request');
             }
+            if (!canChangeShared(billing as any, user)) throw new Error(NOT_YOURS_TO_CHANGE);
 
             // 2) figure out effective paidBy / sharedBy to validate membership
             const targetPaidBy = body.paidBy
@@ -914,10 +916,14 @@ export class BillingService {
     }
 
     async deleteBilling(billingId: string, user: IUser) {
-        const deleted = await this.billingModel.findOneAndDelete({
+        const existing = await this.billingModel.findOne({
             _id: new Types.ObjectId(billingId),
             ...billScope(user),
-        });
+        }).lean();
+        if (!existing) throw new Error("Invalid request");
+        if (!canChangeShared(existing as any, user)) throw new Error(NOT_YOURS_TO_CHANGE);
+
+        const deleted = await this.billingModel.findOneAndDelete({ _id: existing._id });
 
         if (!deleted) {
             throw new Error("Invalid request");

@@ -87,6 +87,7 @@
 
 import { HttpAdapterHost, NestFactory, Reflector } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { ConfigService } from '@nestjs/config';
 import { BadRequestException, ValidationError, ValidationPipe } from '@nestjs/common';
@@ -131,6 +132,8 @@ async function bootstrap() {
     new ValidationPipe({
       stopAtFirstError: true,
       transform: true,
+      // drop any field a DTO doesn't declare, so nobody can slip in e.g. role or house
+      whitelist: true,
       transformOptions: {
         enableImplicitConversion: true,
       },
@@ -151,7 +154,23 @@ async function bootstrap() {
     }),
   );
 
-  app.enableCors();
+  // The phone app doesn't use CORS. Only local web dev, plus any origins listed
+  // in CORS_ORIGINS (comma-separated), may call the API from a browser.
+  const corsOrigins = String(process.env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  app.enableCors({
+    origin: (origin, cb) => {
+      if (!origin) return cb(null, true); // not a browser
+      const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+      cb(null, local || corsOrigins.includes(origin));
+    },
+  });
+
+  // Standard security headers. The Swagger page (stg/dev only) needs inline scripts.
+  const swaggerOn = env === 'stg' || env === 'dev';
+  app.use(helmet({ contentSecurityPolicy: swaggerOn ? false : undefined }));
 
   // Swagger config remove in production (kept exactly as you wrote)
   if (env === 'stg' || env === 'dev') {
