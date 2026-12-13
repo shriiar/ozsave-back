@@ -10,6 +10,8 @@ import { EnvVariables } from 'src/common/config/envConsts';
 import { DatabaseModule } from 'src/common/database/database.module';
 import { VerificationModule } from '../verification/verification.module';
 import { EmailModule } from '../email/email.module';
+import { MongooseModule } from '@nestjs/mongoose';
+import { User, UserSchema } from '../users/user/users.model';
 
 @Module({
 	imports: [
@@ -19,6 +21,7 @@ import { EmailModule } from '../email/email.module';
 		DatabaseModule,
 		VerificationModule,
 		EmailModule,
+		MongooseModule.forFeature([{ name: User.name, schema: UserSchema }]),
 
 		JwtModule.registerAsync({
 			imports: [ConfigModule],

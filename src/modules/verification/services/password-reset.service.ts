@@ -114,6 +114,9 @@ export class PasswordResetService {
         await this.userModel.updateOne({ _id: user._id }, { $set: { password: await hashPassword(password), isVerified: true } });
         await this.resetModel.deleteMany({ user: user._id });
         await this.verificationModel.deleteMany({ user: user._id });
-        return { message: 'Password changed', accessToken: this.authService.generateAccessToken(user) };
+        // A new password signs out every other session, in case someone else had one
+        await this.authService.signOutEverywhere(String(user._id));
+        const fresh = await this.userModel.findById(user._id).lean();
+        return { message: 'Password changed', accessToken: this.authService.generateAccessToken(fresh) };
     }
 }

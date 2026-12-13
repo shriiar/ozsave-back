@@ -150,6 +150,12 @@ export class AuthService {
 			email: user.email,
 			role: user.role,
 			imageUrl: user?.imageUrl,
+			tv: user.tokenVersion ?? 0,
 		});
+	}
+
+	/** Ends every session this person has: all their tokens stop working and their phones stop getting pushes. */
+	async signOutEverywhere(userId: string) {
+		await this.userModel.updateOne({ _id: userId }, { $inc: { tokenVersion: 1 }, $set: { pushTokens: [] } });
 	}
 }

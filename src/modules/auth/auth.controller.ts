@@ -1,5 +1,7 @@
 import { ThrottleLogin, ThrottleSignUp } from 'src/common/throttle/throttle';
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
+import { CurrentUser } from 'src/common/decorators/user.decorator';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
 import { AuthService } from './services/auth.service';
@@ -32,6 +34,16 @@ export class AuthController {
 		@Body() body: UserLoginDto
 	) {
 		return await this.authService.login(body);
+	}
+
+	// Signs this person out on every device, this one included
+	@Post('sign-out-everywhere')
+	@HttpCode(200)
+	@UseGuards(JwtAuthGuard)
+	@ResponseMessage('Signed out everywhere')
+	async signOutEverywhere(@CurrentUser() user: { _id: string }) {
+		await this.authService.signOutEverywhere(String(user._id));
+		return { signedOut: true };
 	}
 
 }

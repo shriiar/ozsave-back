@@ -103,6 +103,12 @@ async function bootstrap() {
   app.set('trust proxy', 1);
   const conf = await app.resolve<ConfigService>(ConfigService);
 
+  // Anyone who guesses this secret can sign in as anyone, so it must be long and random
+  const jwtSecret = String(conf.get(EnvVariables.JWT_ACCESS_SECRET) ?? '');
+  if (jwtSecret.length < 32) {
+    console.warn('WARNING: JWT_ACCESS_SECRET is shorter than 32 characters. Replace it with a long random value.');
+  }
+
   // Keep your prefix behavior
   const prefix = conf.get(EnvVariables.APP_PREFIX, 'api');
   app.setGlobalPrefix(prefix);

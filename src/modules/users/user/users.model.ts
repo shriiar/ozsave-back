@@ -54,6 +54,10 @@ export class User {
 	@Prop({ required: true, default: false })
 	isVerified: boolean;
 
+	/** Goes up by one to sign this person out everywhere: tokens made before then stop working */
+	@Prop({ type: Number, default: 0 })
+	tokenVersion: number;
+
 	/** Expo push tokens of the phones this person is signed in on (a token belongs to one account at a time) */
 	@Prop({
 		type: [{ token: { type: String, required: true }, platform: { type: String, default: null }, updatedAt: { type: Date, default: Date.now } }],
