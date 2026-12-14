@@ -35,13 +35,18 @@ const PAYER_NAME_STAGES: any[] = [
     { $unset: '_payer' },
 ];
 
+// Name of the house a past-house cost belongs to, for its list row
+const PAST_HOUSE_NAME_STAGES: any[] = [
+    { $lookup: { from: 'houses', localField: 'house', foreignField: '_id', as: '_house', pipeline: [{ $project: { name: 1 } }] } },
+    { $set: { pastHouseName: { $cond: ['$pastHouse', { $ifNull: [{ $first: '$_house.name' }, null] }, null] } } },
+    { $unset: ['_house', 'house'] },
+];
+
 // A cost with only one person on it (they paid and only they share it) is personal: it has no house and
 // follows that person between houses. Only a cost shared with someone else belongs to a house.
 const isPersonal = (paidBy: Types.ObjectId, sharedBy: Types.ObjectId[]) =>
     sharedBy.length === 1 && sharedBy[0].equals(paidBy);
 
-// The houses a user's costs can be in: their house, plus null for their personal costs
-const costHouses = (user: IUser) => (user.house ? [new Types.ObjectId(user.house), null] : [null]);
 
 // A single cost the user may open, edit or delete: any cost of their house, or one of their own personal costs
 const costScope = (costId: string, user: IUser) => ({
@@ -49,8 +54,20 @@ const costScope = (costId: string, user: IUser) => ({
     $or: [
         ...(user.house ? [{ house: new Types.ObjectId(user.house) }] : []),
         { house: null, paidBy: new Types.ObjectId(user._id) },
+        // a cost from a house you've left, that you paid for or shared in: you still see it (read-only)
+        {
+            house: { $nin: [null, ...(user.house ? [new Types.ObjectId(user.house)] : [])] },
+            $or: [{ paidBy: new Types.ObjectId(user._id) }, { sharedBy: new Types.ObjectId(user._id) }],
+        },
     ],
 });
+
+// A cost from a house the user has since left (they paid for it or shared in it). The money on it was
+// settled when they left, so it's read-only for them: only its name, category, date and notes can change.
+const isPastHouseCost = (cost: { house?: any }, user: IUser) =>
+    !!cost.house && String(cost.house) !== String(user.house ?? '');
+const PAST_HOUSE_LOCKED =
+    "This cost is from a house you've left, so its amount and who paid or shared can't change. You can still edit the name, category, date and notes.";
 
 const NEED_HOUSE = 'Join a house to share costs with others.';
 
@@ -109,8 +126,8 @@ export class CostService {
 
         const matchStage = {
             $match: {
+                // every cost you paid for or shared in, including ones from a house you've left
                 ...(searchCond.length && { $and: searchCond }),
-                house: { $in: costHouses(user) },
             }
         };
 
@@ -293,10 +310,15 @@ export class CostService {
           }
         }
       
+        // Who's in your house now: a house cost with anyone else on it (they've left) is locked
+        const houseMembers: Types.ObjectId[] = user.house
+          ? (((await this.houseModel.findById(user.house).select({ members: 1 }).lean()) as any)?.members ?? [])
+          : [];
+
         const pipeline: any[] = [
           {
             $match: {
-              house: { $in: costHouses(user) },
+              // every cost you paid for or shared in, including ones from a house you've left
               ...(searchCond.length ? { $and: searchCond } : {}),
             },
           },
@@ -333,12 +355,40 @@ export class CostService {
               // For the list row: who paid, how many share it, and whether you're one of them
               paidBy: 1,
               sharedCount: { $size: { $ifNull: ["$sharedBy", []] } },
+              _people: { $ifNull: ["$sharedBy", []] },
               includesMe: { $in: [new Types.ObjectId(user._id), { $ifNull: ["$sharedBy", []] }] },
+              // from a house you've left: read-only, shown with that house's name
+              house: 1,
+              pastHouse: {
+                $and: [
+                  { $ne: [{ $ifNull: ["$house", null] }, null] },
+                  { $ne: ["$house", user.house ? new Types.ObjectId(user.house) : null] },
+                ],
+              },
             },
           },
+          {
+            // Locked: from a house you've left, or someone on it has left your house. Its amount, payer and
+            // split can't change and it can't be deleted (that would hand someone gone a balance).
+            $addFields: {
+              locked: {
+                $or: [
+                  "$pastHouse",
+                  {
+                    $and: [
+                      { $ne: [{ $ifNull: ["$house", null] }, null] },
+                      { $not: [{ $setIsSubset: [{ $setUnion: [["$paidBy"], { $ifNull: ["$_people", []] }] }, houseMembers] }] },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+          { $unset: "_people" },
           { $sort: { [sortField]: sortOrder, _id: sortOrder } },
           { $limit: limit + 1 },
           ...PAYER_NAME_STAGES,
+          ...PAST_HOUSE_NAME_STAGES,
         ];
       
         // ✅ name sorting should be case-insensitive-ish
@@ -395,10 +445,17 @@ export class CostService {
             ? +((cost.amountCents / 100) / cost.sharedBy.length).toFixed(2)
             : 0;
 
+        const pastHouse = isPastHouseCost(cost, user);
+        const pastHouseName = pastHouse
+            ? ((await this.houseModel.findById(cost.house).select({ name: 1 }).lean()) as any)?.name ?? null
+            : null;
+
         return {
             ...cost.toObject(),
             amount: amountDollars, // expose dollars
-            userShare
+            userShare,
+            pastHouse,
+            pastHouseName,
         };
     }
 
@@ -509,6 +566,17 @@ export class CostService {
                 ? body.sharedBy.map(id => new Types.ObjectId(id))
                 : (cost.sharedBy as Types.ObjectId[]);
 
+            const sameSet = (a: Types.ObjectId[], b: Types.ObjectId[]) =>
+                a.length === b.length && a.map(String).sort().join() === b.map(String).sort().join();
+            const moneyChanged =
+                (body.amount !== undefined && toCents(body.amount) !== cost.amountCents) ||
+                !targetPaidBy.equals(cost.paidBy as Types.ObjectId) ||
+                !sameSet(targetSharedBy, cost.sharedBy as Types.ObjectId[]);
+
+            // From a house you've left: its money was settled when you left, so only the details can change
+            const pastHouse = isPastHouseCost(cost, user);
+            if (pastHouse && moneyChanged) throw new Error(PAST_HOUSE_LOCKED);
+
             // Only people being newly added must be house members: someone already on this cost stays on it
             // after leaving the house, so an old cost can still be edited without silently dropping them
             const alreadyOn = new Set([cost.paidBy, ...(cost.sharedBy as Types.ObjectId[])].map(id => id.toString()));
@@ -518,10 +586,10 @@ export class CostService {
             // amount would hand them a new balance nobody can settle, so only the name, category, date and
             // notes can change from now on.
             // (A personal cost has only its owner on it, so nobody on it can have left.)
-            const houseDoc = cost.house
+            const houseDoc = cost.house && !pastHouse
                 ? await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean()
                 : null;
-            const gone = cost.house
+            const gone = cost.house && !pastHouse
                 ? await formerMembers(
                     this.connection,
                     (houseDoc?.members ?? []) as Types.ObjectId[],
@@ -530,12 +598,6 @@ export class CostService {
                 )
                 : [];
             if (gone.length) {
-                const sameSet = (a: Types.ObjectId[], b: Types.ObjectId[]) =>
-                    a.length === b.length && a.map(String).sort().join() === b.map(String).sort().join();
-                const moneyChanged =
-                    (body.amount !== undefined && toCents(body.amount) !== cost.amountCents) ||
-                    !targetPaidBy.equals(cost.paidBy as Types.ObjectId) ||
-                    !sameSet(targetSharedBy, cost.sharedBy as Types.ObjectId[]);
                 if (moneyChanged) {
                     throw new Error(
                         `${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this cost's amount and split can't change any more. You can still edit the name, category, date and notes.`,
@@ -545,7 +607,9 @@ export class CostService {
 
             // Sharing it with someone else makes it a house cost; down to one person makes it personal
             const nextPersonal = isPersonal(targetPaidBy, targetSharedBy);
-            if (!user.house) {
+            if (pastHouse) {
+                // nothing about who's on it changes, so there's no house membership to check
+            } else if (!user.house) {
                 if (!nextPersonal || !targetPaidBy.equals(new Types.ObjectId(user._id))) throw new Error(NEED_HOUSE);
             } else {
                 const [res] = await this.houseModel.aggregate([
@@ -563,7 +627,7 @@ export class CostService {
                 ]).session(session);
                 if (!res) throw new Error("Someone on this isn't in the house any more. Refresh and try again.");
             }
-            const nextHouse = nextPersonal ? null : new Types.ObjectId(user.house);
+            const nextHouse = pastHouse ? cost.house : nextPersonal ? null : new Types.ObjectId(user.house);
 
             const before = {
                 _id: cost._id,
@@ -620,8 +684,11 @@ export class CostService {
 
             // balances
             // (a personal side has nobody to owe, so it adds or removes nothing)
-            await this.balanceService.applyForEdit(oldSnap, newSnap, session);
-            if (user.house) await this.balanceService.compactHouseBalances(user.house, session);
+            // (a past-house cost's money can't change, so its balances are left alone)
+            if (!pastHouse) {
+                await this.balanceService.applyForEdit(oldSnap, newSnap, session);
+                if (user.house) await this.balanceService.compactHouseBalances(user.house, session);
+            }
 
             // ---------- USER COST ANALYTICS ----------
             await this.userCostAnalyticsService.onCostEdit(
@@ -669,6 +736,7 @@ export class CostService {
             // get the doc first so we can reverse its effect
             const existing = await this.costModel.findOne(costScope(costId, user)).session(session);
             if (!existing) throw new Error('Invalid request');
+            if (isPastHouseCost(existing, user)) throw new Error("This cost is from a house you've left, so it can't be deleted.");
             if (!canChangeShared(existing as any, user)) throw new Error(NOT_YOURS_TO_CHANGE);
 
             // deleting would give someone who left a balance nobody can settle (not possible for a personal cost)
