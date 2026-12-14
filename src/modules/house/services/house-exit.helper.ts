@@ -101,9 +101,10 @@ export async function exitChecklist({ balanceModel, billingModel, houseId, membe
         },
     ];
 
-    // Bills they pay that others share: these go with them, and the others come off them
+    // Bills they pay that anyone else is on (even a bill only for someone else): these go with them,
+    // and the others come off them
     const theirShared = await billingModel
-        .find({ house, paidBy: member, 'sharedBy.1': { $exists: true } })
+        .find({ house, paidBy: member, sharedBy: { $elemMatch: { $ne: member } } })
         .select({ name: 1, sharedBy: 1 })
         .lean();
     const otherIds = [...new Set(theirShared.flatMap((b) => (b.sharedBy ?? []).map(String)))].filter((id) => !member.equals(id));
