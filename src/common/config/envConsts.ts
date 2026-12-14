@@ -20,6 +20,12 @@ export enum EnvVariables {
 	// Comma-separated bundle IDs whose Sign in with Apple tokens we accept (defaults to the iOS app's)
 	APPLE_BUNDLE_IDS = 'APPLE_BUNDLE_IDS',
 
+	// The Sign in with Apple key (Apple Developer > Keys), used to revoke Apple sign-in when someone
+	// deletes their account. APPLE_PRIVATE_KEY is the .p8 file's contents.
+	APPLE_TEAM_ID = 'APPLE_TEAM_ID',
+	APPLE_KEY_ID = 'APPLE_KEY_ID',
+	APPLE_PRIVATE_KEY = 'APPLE_PRIVATE_KEY',
+
 	OPENAI_KEY = 'OPENAI_KEY',
 
 	BREVO_API_KEY = 'BREVO_API_KEY',

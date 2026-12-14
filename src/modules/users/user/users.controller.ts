@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { UsersService } from './services/users.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/guards/jwt-auth.guard';
@@ -49,5 +49,19 @@ export class UsersController {
         @Query('confirmBills') confirmBills?: string,
     ) {
         return await this.usersService.leaveHouse(user, confirmBills === 'true');
+    }
+
+    // Delete your own account. Optional `appleAuthorizationCode` (from a fresh Sign in with Apple) lets
+    // the server revoke Apple sign-in too.
+    @Post('delete-account')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage("Account deleted")
+    async deleteAccount(
+        @CurrentUser() user: IFullUser,
+        @Body() body: { appleAuthorizationCode?: string },
+    ) {
+        const code = typeof body?.appleAuthorizationCode === 'string' ? body.appleAuthorizationCode.slice(0, 2000) : undefined;
+        return await this.usersService.deleteAccount(user, code);
     }
 }

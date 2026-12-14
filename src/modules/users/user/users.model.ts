@@ -109,6 +109,11 @@ export class User {
 		};
 	};
 
+	/** Set when the person deleted their account. Only their name is kept, so the costs and bills
+	 *  they shared with a house still say who paid; everything else about them is removed. */
+	@Prop({ type: Date, default: null })
+	deletedAt?: Date | null;
+
 	createdAt: Date;
 	updatedAt: Date;
 	timezone?: string;

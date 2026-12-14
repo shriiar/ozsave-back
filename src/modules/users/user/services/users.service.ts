@@ -1,4 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EnvVariables } from 'src/common/config/envConsts';
+import { revokeAppleSignIn } from 'src/modules/auth/services/apple-revoke';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { User } from '../users.model';
 import mongoose, { Model, Types } from 'mongoose';
@@ -9,7 +12,6 @@ import { Balance } from 'src/modules/balance/balance.model';
 import { Billing } from 'src/modules/billing/billing.model';
 import { exitChecklist, ExitStep, prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
 import { COLLECTIONS, REFERENCE } from 'src/common/config/consts';
-import { CLIENT_RENEG_LIMIT } from 'tls';
 
 @Injectable()
 export class UsersService {
@@ -20,14 +22,17 @@ export class UsersService {
 		@InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
 		@InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
 		@InjectConnection() private readonly connection: mongoose.Connection,
+		private readonly config: ConfigService,
 	) { }
+
+	private readonly logger = new Logger(UsersService.name);
 
 	// get current user profile
 // users.service.ts
 async getProfile(user: IFullUser) {
-	const populatedUser = await this.userModel
+	const populatedUser: any = await this.userModel
 	  .findById(user._id)
-	  .select("-__v -password") // old accounts may still hold a password hash from before sign-in moved to Google and Apple
+	  .select("-__v -password +appleId") // old accounts may still hold a password hash from before sign-in moved to Google and Apple
 	  .populate({
 		path: "house",
 		populate: {
@@ -173,6 +178,117 @@ async getProfile(user: IFullUser) {
 			await session.abortTransaction();
 			throw error;
 		}
+	}
+
+	/**
+	 * Deletes this person's account, as the App Store requires.
+	 *
+	 * In a house, the same rules as leaving apply first (settled up, bills sorted, admin handed over); if
+	 * they're the only member, the house and everything in it goes. Then everything that's only theirs is
+	 * removed: incomes, their own costs and bills, their stats and join request. The account itself is
+	 * kept as a name only (email, Apple and Google ids, photo, phones and settings are wiped, and every
+	 * session ends), so costs and bills they shared with a house still say who paid.
+	 *
+	 * `appleAuthorizationCode` comes from a fresh Sign in with Apple in the app; with it, Apple sign-in is
+	 * revoked too.
+	 */
+	async deleteAccount(user: IUser, appleAuthorizationCode?: string) {
+		const myId = new Types.ObjectId(String(user._id));
+		const me = await this.userModel.findById(myId).select('+appleId house deletedAt').lean();
+		if (!me || me.deletedAt) throw new NotFoundException('Account not found');
+
+		let deleteHouseId: Types.ObjectId | null = null;
+		let leaveHouseId: Types.ObjectId | null = null;
+		if (me.house) {
+			const check = await this.leaveCheck({ ...user, _id: String(myId) } as IUser);
+			if (check.inHouse && !check.canLeave) {
+				throw new ConflictException(
+					`Before you can delete your account, sort out ${check.houseName ?? 'your house'}: ` +
+					check.steps.filter((st) => !st.done).map((st) => st.title).join('; ') + '.',
+				);
+			}
+			if (check.inHouse) {
+				if (check.aloneAdmin) deleteHouseId = new Types.ObjectId(String(me.house));
+				else leaveHouseId = new Types.ObjectId(String(me.house));
+			}
+		}
+
+		const model = (name: string) => this.connection.models[name];
+		const session = await this.connection.startSession();
+		try {
+			session.startTransaction();
+
+			if (deleteHouseId) {
+				// Alone in the house: it goes, with everything filed under it (as when the admin leaves alone)
+				const houseModels = Object.values(this.connection.models).filter(
+					(m) => m.modelName !== User.name && m.modelName !== House.name && m.schema.path('house'),
+				);
+				for (const m of houseModels) await m.deleteMany({ house: deleteHouseId }, { session });
+				await this.userModel.updateMany({ houseInvitations: deleteHouseId }, { $pull: { houseInvitations: deleteHouseId } }, { session });
+				await this.houseModel.deleteOne({ _id: deleteHouseId }, { session });
+			}
+			if (leaveHouseId) {
+				// Same as leaving: off running bill splits, bills they pay that others share go with them
+				// (and are deleted just below with their other own bills)
+				await prepareMemberExit({
+					balanceModel: this.balanceModel,
+					billingModel: this.billingModel,
+					houseId: leaveHouseId,
+					memberId: myId,
+					name: null,
+					session,
+				});
+				await this.houseModel.updateOne({ _id: leaveHouseId }, { $pull: { members: myId } }, { session });
+			}
+
+			// What's only theirs
+			await model('Income')?.deleteMany({ addedBy: myId }, { session });
+			await model('Cost')?.deleteMany({ house: null, paidBy: myId }, { session });
+			await this.billingModel.deleteMany({ house: null, paidBy: myId }, { session });
+			await model('UserAnalytics')?.deleteMany({ user: myId }, { session });
+			await model('HouseJoinRequest')?.deleteMany({ user: myId }, { session });
+
+			// The account: a name only, signed out everywhere, never found again by email, Apple or Google
+			await this.userModel.updateOne(
+				{ _id: myId },
+				{
+					$set: {
+						email: `deleted-${String(myId)}@deleted.invalid`,
+						house: null,
+						role: 'user',
+						imageUrl: null,
+						houseInvitations: [],
+						pushTokens: [],
+						notificationsEnabled: false,
+						settings: {},
+						deletedAt: new Date(),
+					},
+					$unset: { googleId: 1, appleId: 1, timezone: 1, password: 1 },
+					$inc: { tokenVersion: 1 },
+				},
+				{ session, strict: false },
+			);
+
+			await session.commitTransaction();
+		} catch (error) {
+			await session.abortTransaction();
+			throw error;
+		} finally {
+			session.endSession();
+		}
+
+		// Apple sign-in: best effort once the account is gone (a failure here shouldn't keep the data)
+		if (me.appleId && appleAuthorizationCode) {
+			const bundleIds = String(this.config.get(EnvVariables.APPLE_BUNDLE_IDS) ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+			const result = await revokeAppleSignIn(appleAuthorizationCode, {
+				teamId: this.config.get(EnvVariables.APPLE_TEAM_ID),
+				keyId: this.config.get(EnvVariables.APPLE_KEY_ID),
+				privateKey: this.config.get(EnvVariables.APPLE_PRIVATE_KEY),
+				clientId: bundleIds[0] ?? 'com.shriiar.ozsave',
+			});
+			if (result !== 'revoked') this.logger.warn(`Apple sign-in revoke for a deleted account: ${result}`);
+		}
+		return { deleted: true };
 	}
 
 	// common user functions
