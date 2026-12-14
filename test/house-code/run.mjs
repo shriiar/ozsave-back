@@ -6,14 +6,13 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
+import { makeTestLogin } from '../_login.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const require = createRequire(path.join(ROOT, 'package.json'));
 const { MongoClient } = require('mongodb');
-const bcrypt = require('bcrypt');
 
 const API = process.env.TEST_API ?? 'http://localhost:3001/api';
-const PASSWORD = 'Aa123456';
 const SENT = /Request sent/;
 
 function readEnv(file) {
@@ -31,6 +30,7 @@ await client.connect();
 const db = client.db('ozsave-test');
 if (db.databaseName !== 'ozsave-test') throw new Error('Refusing to run outside ozsave-test');
 const users = db.collection('users');
+const testLogin = makeTestLogin(env, users);
 const houses = db.collection('houses');
 const requests = db.collection('housejoinrequests');
 
@@ -62,12 +62,11 @@ function check(name, ok, info = '') {
 
 await cleanup();
 const now = new Date();
-const hash = await bcrypt.hash(PASSWORD, 10);
 const T = {}, ID = {};
 for (const [k, name] of Object.entries(PEOPLE)) {
-    const { insertedId } = await users.insertOne({ name, email: email(k), password: hash, role: 'user', house: null, houseInvitations: [], isVerified: true, createdAt: now, updatedAt: now });
+    const { insertedId } = await users.insertOne({ name, email: email(k), role: 'user', house: null, houseInvitations: [], createdAt: now, updatedAt: now });
     ID[k] = insertedId;
-    const r = await call('POST', '/auth/login', null, { email: email(k), password: PASSWORD });
+    const r = await testLogin(email(k));
     T[k] = r.data?.accessToken;
     if (!T[k]) throw new Error(`login failed for ${k}: ${r.status} ${r.message}`);
 }

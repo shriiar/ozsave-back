@@ -12,15 +12,14 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { makeTestLogin } from '../_login.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const require = createRequire(path.join(ROOT, 'package.json'));
 const { MongoClient, ObjectId } = require('mongodb');
-const bcrypt = require('bcrypt');
 
 const DB_NAME = 'ozsave-test';
 const API = process.env.TEST_API ?? 'http://localhost:3001/api';
-const PASSWORD = 'Aa123456';
 
 // DATABASE_HOST comes from the local env file and is never printed
 function readEnv(file) {
@@ -48,6 +47,7 @@ const C = {
     settlements: db.collection('settlements'),
     incomes: db.collection('incomes'),
 };
+const testLogin = makeTestLogin(env, C.users);
 
 /* ---------------- helpers ---------------- */
 
@@ -74,17 +74,16 @@ let TH, OH; // house ids
 
 async function seed() {
     for (const c of Object.values(C)) await c.deleteMany({});
-    const hash = await bcrypt.hash(PASSWORD, Number(env.BCRYPT_SALT_ROUNDS) || 10);
     const now = new Date();
     for (const [key, p] of Object.entries(PEOPLE)) {
         const r = await C.users.insertOne({
-            name: p.name, email: p.email, password: hash, role: 'user', imageUrl: null, house: null,
-            houseInvitations: [], isVerified: true, createdAt: now, updatedAt: now,
+            name: p.name, email: p.email, role: 'user', imageUrl: null, house: null,
+            houseInvitations: [], createdAt: now, updatedAt: now,
         });
         U[key] = { id: r.insertedId.toString() };
     }
     for (const key of Object.keys(PEOPLE)) {
-        const r = await call(null, 'POST', '/auth/login', { email: PEOPLE[key].email, password: PASSWORD });
+        const r = await testLogin(PEOPLE[key].email);
         if (!r.ok) throw new Error(`login ${key}: ${r.status} ${r.message}`);
         U[key].token = r.data.accessToken;
     }
@@ -164,11 +163,11 @@ const has = (list, k) => list.includes(U[k].id);
 // a bill and a pending invite (to Cara)
 async function soloHouse() {
     must(await leave('eve'), 'eve leaves');
-    const relogin = await call(null, 'POST', '/auth/login', { email: PEOPLE.eve.email, password: PASSWORD });
+    const relogin = await testLogin(PEOPLE.eve.email);
     U.eve.token = relogin.data.accessToken;
     must(await call(U.eve.token, 'POST', '/house/create', { name: 'Solo House' }), 'create Solo House');
     const solo = (await C.users.findOne({ _id: oid(U.eve.id) })).house;
-    const relogin2 = await call(null, 'POST', '/auth/login', { email: PEOPLE.eve.email, password: PASSWORD });
+    const relogin2 = await testLogin(PEOPLE.eve.email);
     U.eve.token = relogin2.data.accessToken;
     await addCost('eve', 'Solo groceries', 40, 'eve', ['eve']);
     must(await call(U.eve.token, 'POST', '/income/add', { name: 'Solo pay', amount: 500, date: today() }), 'solo income');
@@ -484,7 +483,7 @@ const CASES = {
     async H4() {
         await soloHouse();
         must(await call(U.eve.token, 'PUT', '/admin/leave-and-delete-house?confirm=true'), 'delete solo');
-        const relogin = await call(null, 'POST', '/auth/login', { email: PEOPLE.eve.email, password: PASSWORD });
+        const relogin = await testLogin(PEOPLE.eve.email);
         const r = await call(relogin.data.accessToken, 'POST', '/house/create', { name: 'Eve New House' });
         const fresh = await C.houses.findOne({ name: 'Eve New House' });
         check('H4', 'They can start a new house afterwards', r.ok && fresh, `${r.status} ${r.message}`);
@@ -546,9 +545,9 @@ const CASES = {
         must(await call(U.ben.token, 'POST', '/income/add', { name: 'I2 pay', amount: 500, date: today() }), 'add income');
         must(await leave('ben'), 'ben leaves');
         must(await call(U.dan.token, 'PUT', `/admin/invitation/${U.ben.id}`), 'dan invites ben');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         must(await call(U.ben.token, 'PUT', `/user/accept-invitation/${OH}`), 'ben joins other house');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const list = await call(U.ben.token, 'GET', '/income/incomes?limit=10');
         const dash = await call(U.ben.token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`);
         const sees = JSON.stringify(list.data ?? '').includes('I2 pay');
@@ -557,7 +556,7 @@ const CASES = {
     },
     async I3() {
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const add = await call(U.ben.token, 'POST', '/income/add', { name: 'I3 pay', amount: 120, date: today() });
         const list = await call(U.ben.token, 'GET', '/income/incomes?limit=10');
         check('I3', 'Someone with no house can add and see income', add.ok && JSON.stringify(list.data ?? '').includes('I3 pay'), `${add.status} ${add.message}`);
@@ -619,7 +618,7 @@ const CASES = {
     // ---- S. personal costs: a cost only you are on has no house and follows you ----
     async S1() {
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const add = await call(U.ben.token, 'POST', '/cost/add', { categorized: false, costs: [{ name: 'S1 lunch', amount: 12, category: 'eating_out', date: today() }] });
         const c = await C.costs.findOne({ name: 'S1 lunch' });
         const list = await call(U.ben.token, 'GET', '/cost/costs?limit=10');
@@ -631,7 +630,7 @@ const CASES = {
     },
     async S2() {
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const r = await call(U.ben.token, 'POST', '/cost/add', { categorized: false, costs: [{ name: 'S2 lunch', amount: 12, category: 'eating_out', paidBy: U.ben.id, sharedBy: [U.ben.id, U.ava.id], date: today() }] });
         check('S2', 'No house: sharing a cost is refused with a clear message', !r.ok && /join a house/i.test(r.message) && !(await C.costs.findOne({ name: 'S2 lunch' })), `${r.status} "${r.message}"`);
     },
@@ -651,11 +650,11 @@ const CASES = {
     async S4() {
         await addCost('ben', 'S4 haircut', 30, 'ben', ['ben']);
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const alone = await call(U.ben.token, 'GET', '/cost/costs?limit=10');
         must(await call(U.dan.token, 'PUT', `/admin/invitation/${U.ben.id}`), 'dan invites ben');
         must(await call(U.ben.token, 'PUT', `/user/accept-invitation/${OH}`), 'ben joins other house');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const there = await call(U.ben.token, 'GET', '/cost/costs?limit=10');
         const dash = await call(U.ben.token, 'GET', `/dashboard/period?range=7d&anchor=${new Date().toISOString().slice(0, 10)}`);
         const ok = JSON.stringify(alone.data ?? '').includes('S4 haircut') && JSON.stringify(there.data ?? '').includes('S4 haircut') && dash.data?.summary?.cost === 30;
@@ -691,7 +690,7 @@ const CASES = {
     },
     async S7() {
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         must(await call(U.ben.token, 'POST', '/cost/add', { categorized: false, costs: [{ name: 'S7 bus', amount: 5, category: 'transport', date: today() }] }), 'add');
         const id = (await C.costs.findOne({ name: 'S7 bus' }))._id.toString();
         const one = await call(U.ben.token, 'GET', `/cost/cost/${id}`);
@@ -726,7 +725,7 @@ const CASES = {
     // ---- B. personal bills: same rule as costs ----
     async PB1() {
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const add = await call(U.ben.token, 'POST', '/billing/add', { name: 'PB1 phone', amount: 40, category: 'utilities', frequency: 'monthly', startDate: new Date(Date.now() + 5 * 864e5).toISOString() });
         const b = await C.billings.findOne({ name: 'PB1 phone' });
         const list = await call(U.ben.token, 'GET', '/billing/billings?limit=10');
@@ -737,7 +736,7 @@ const CASES = {
     },
     async PB2() {
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const r = await call(U.ben.token, 'POST', '/billing/add', { name: 'PB2 wifi', amount: 40, category: 'utilities', frequency: 'monthly', startDate: new Date(Date.now() + 5 * 864e5).toISOString(), paidBy: U.ben.id, sharedBy: [U.ben.id, U.ava.id] });
         check('PB2', 'No house: sharing a bill is refused with a clear message', !r.ok && /join a house/i.test(r.message) && !(await C.billings.findOne({ name: 'PB2 wifi' })), `${r.status} "${r.message}"`);
     },
@@ -756,11 +755,11 @@ const CASES = {
     async PB4() {
         const id = await addBill('ben', 'PB4 gym', 'ben', ['ben']);
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const alone = await call(U.ben.token, 'GET', '/billing/billings?limit=10');
         must(await call(U.dan.token, 'PUT', `/admin/invitation/${U.ben.id}`), 'dan invites ben');
         must(await call(U.ben.token, 'PUT', `/user/accept-invitation/${OH}`), 'ben joins other house');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         const there = await call(U.ben.token, 'GET', '/billing/billings?limit=10');
         const ok = JSON.stringify(alone.data ?? '').includes('PB4 gym') && JSON.stringify(there.data ?? '').includes('PB4 gym') && (await C.billings.findOne({ _id: oid(id) })).house === null;
         check('PB4', 'A personal bill follows you: with no house and in the next house', ok, `alone ${alone.status} · next house ${there.status}`);
@@ -777,7 +776,7 @@ const CASES = {
     },
     async PB6() {
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         must(await call(U.ben.token, 'POST', '/billing/add', { name: 'PB6 phone', amount: 40, category: 'utilities', frequency: 'monthly', startDate: new Date(Date.now() + 5 * 864e5).toISOString() }), 'add');
         const id = (await C.billings.findOne({ name: 'PB6 phone' }))._id.toString();
         const one = await call(U.ben.token, 'GET', `/billing/billing/${id}`);
@@ -798,7 +797,7 @@ const CASES = {
     async PB8() {
         // the job runs a personal bill of someone with no house: personal cost, no crash
         must(await leave('ben'), 'ben leaves');
-        U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+        U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
         must(await call(U.ben.token, 'POST', '/billing/add', { name: 'PB8 phone', amount: 40, category: 'utilities', frequency: 'monthly', startDate: new Date().toISOString() }), 'add');
         await C.costs.deleteMany({ name: 'PB8 phone' });
         await C.billings.updateOne({ name: 'PB8 phone' }, { $set: { nextRunAt: new Date(), lastRunAt: null } });
@@ -872,7 +871,7 @@ function runBillJob() {
 if (process.argv.includes('--scenario-solo')) {
     for (const [key, p] of Object.entries(PEOPLE)) {
         const u = await C.users.findOne({ email: p.email });
-        U[key] = { id: u._id.toString(), token: (await call(null, 'POST', '/auth/login', { email: p.email, password: PASSWORD })).data.accessToken };
+        U[key] = { id: u._id.toString(), token: (await testLogin(p.email)).data.accessToken };
     }
     TH = (await C.houses.findOne({ name: 'Test House' }))._id.toString();
     OH = (await C.houses.findOne({ name: 'Other House' }))._id.toString();
@@ -888,7 +887,7 @@ if (process.argv.includes('--scenario-solo')) {
 if (process.argv.includes('--scenario-income')) {
     for (const [key, p] of Object.entries(PEOPLE)) {
         const u = await C.users.findOne({ email: p.email });
-        U[key] = { id: u._id.toString(), token: (await call(null, 'POST', '/auth/login', { email: p.email, password: PASSWORD })).data.accessToken };
+        U[key] = { id: u._id.toString(), token: (await testLogin(p.email)).data.accessToken };
     }
     TH = (await C.houses.findOne({ name: 'Test House' }))._id.toString();
     OH = (await C.houses.findOne({ name: 'Other House' }))._id.toString();
@@ -904,13 +903,13 @@ if (process.argv.includes('--scenario-income')) {
 if (process.argv.includes('--scenario-personal')) {
     for (const [key, p] of Object.entries(PEOPLE)) {
         const u = await C.users.findOne({ email: p.email });
-        U[key] = { id: u._id.toString(), token: (await call(null, 'POST', '/auth/login', { email: p.email, password: PASSWORD })).data.accessToken };
+        U[key] = { id: u._id.toString(), token: (await testLogin(p.email)).data.accessToken };
     }
     TH = (await C.houses.findOne({ name: 'Test House' }))._id.toString();
     OH = (await C.houses.findOne({ name: 'Other House' }))._id.toString();
     await reset();
     must(await leave('ben'), 'ben leaves');
-    U.ben.token = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+    U.ben.token = (await testLogin(PEOPLE.ben.email)).data.accessToken;
     must(await call(U.ben.token, 'POST', '/cost/add', { categorized: false, costs: [{ name: 'Lunch', amount: 12, category: 'eating_out', date: today() }] }), 'add cost');
     must(await call(U.ben.token, 'POST', '/income/add', { name: 'Salary', amount: 1800, date: today() }), 'add income');
     must(await call(U.dan.token, 'PUT', `/admin/invitation/${U.ben.id}`), 'dan invites ben');
@@ -923,7 +922,7 @@ if (process.argv.includes('--scenario-personal')) {
 if (process.argv.includes('--rebills')) {
     for (const [key, p] of Object.entries(PEOPLE)) {
         const u = await C.users.findOne({ email: p.email });
-        U[key] = { id: u._id.toString(), token: (await call(null, 'POST', '/auth/login', { email: p.email, password: PASSWORD })).data.accessToken };
+        U[key] = { id: u._id.toString(), token: (await testLogin(p.email)).data.accessToken };
     }
     TH = (await C.houses.findOne({ name: 'Test House' }))._id.toString();
     OH = (await C.houses.findOne({ name: 'Other House' }))._id.toString();
@@ -938,7 +937,7 @@ if (process.argv.includes('--rebills')) {
 
 if (process.argv.includes('--settle-ben')) {
     // log in as the existing Ben and pay Ava what he owes
-    const ben = (await call(null, 'POST', '/auth/login', { email: PEOPLE.ben.email, password: PASSWORD })).data.accessToken;
+    const ben = (await testLogin(PEOPLE.ben.email)).data.accessToken;
     const ava = await C.users.findOne({ email: PEOPLE.ava.email });
     const r = await call(ben, 'POST', '/settlement/add', { amount: 10, payTo: ava._id.toString() });
     console.log('settle:', r.status, r.message);

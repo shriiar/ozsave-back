@@ -14,7 +14,6 @@ import { AdminModule } from './modules/users/admin/admin.module';
 import { CostModule } from './modules/cost/cost.module';
 import { BalanceModule } from './modules/balance/balance.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
-import { VerificationModule } from './modules/verification/verification.module';
 import { EmailModule } from './modules/email/email.module';
 import { NotificationModule } from './modules/notification/notification.module';
 import { BillingModule } from './modules/billing/billing.module';
@@ -40,7 +39,6 @@ import { DeepseekModule } from './modules/deepseek/deepseek.module';
 		}),
 		DatabaseModule,
 		AuthModule,
-		VerificationModule,
 		UsersModule,
 		HouseModule,
 		AdminModule,

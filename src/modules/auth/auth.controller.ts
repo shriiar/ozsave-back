@@ -5,7 +5,7 @@ import { CurrentUser } from 'src/common/decorators/user.decorator';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { ResponseMessage } from 'src/common/decorators/response_message.decorator';
 import { AuthService } from './services/auth.service';
-import { UserLoginDto, GoogleLoginDto, AppleLoginDto } from './auth.validation';
+import { GoogleLoginDto, AppleLoginDto } from './auth.validation';
 import { AUTH_SUCCESS_MESSAGES } from './auth.constant';
 
 @ApiTags('Auth')
@@ -15,27 +15,6 @@ export class AuthController {
 	constructor(
 		private authService: AuthService,
 	) { }
-
-	// Email and password sign-up is turned off: new accounts come from Google or Apple sign-in.
-	// @Post('signUp')
-	// @ThrottleSignUp()
-	// @ApiBody({ type: UserSignUpDto })
-	// @ResponseMessage(AUTH_SUCCESS_MESSAGES.REGISTER)
-	// async register(
-	// 	@Body() body: UserSignUpDto
-	// ) {
-	// 	return await this.authService.signUp(body);
-	// }
-
-	@Post('login')
-	@ThrottleLogin()
-	@ApiBody({ type: UserLoginDto })
-	@ResponseMessage(AUTH_SUCCESS_MESSAGES.LOGIN)
-	async login(
-		@Body() body: UserLoginDto
-	) {
-		return await this.authService.login(body);
-	}
 
 	// Sign in or sign up with Google: the app sends the ID token Google gave it
 	@Post('google')

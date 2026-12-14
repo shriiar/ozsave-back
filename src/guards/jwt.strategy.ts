@@ -23,7 +23,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
 
     // A token only works while its account exists and it was made after the
-    // last "sign out everywhere" (password reset does this too).
+    // last "sign out everywhere".
     // Tokens from before this check carry no version and count as version 0.
     async validate({ ...rest }: IUser & { tv?: number }) {
         const user = await this.userModel.findById(rest._id).select('tokenVersion').lean()

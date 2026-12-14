@@ -12,7 +12,6 @@ export const COLLECTIONS = {
 	singleCosts: 'singlecosts',
 	itemCosts: 'itemcosts',
 	totalCosts: 'totalcosts',
-	verifications: 'verifications',
 	analytics: 'analytics',
 	userAnalytics: 'useranalytics',
 }
@@ -27,6 +26,5 @@ export const REFERENCE = {
 	singleCost: 'singleCost',
 	itemCost: 'itemCost',
 	totalCost: 'totalCost',
-	verification: 'verification',
 	analytics: 'analytics',
 }

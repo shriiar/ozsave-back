@@ -3,8 +3,6 @@ import { House, HouseSchema } from "src/modules/house/house.model";
 import { User, UserSchema } from "src/modules/users/user/users.model";
 import { CostSchema } from "src/modules/cost/cost.model";
 import { BalanceSchema } from "src/modules/balance/balance.model";
-import { VerificationSchema } from "src/modules/verification/verification.model";
-import { PasswordResetSchema } from "src/modules/verification/password-reset.model";
 import { HouseJoinRequestSchema } from "src/modules/house/house-join-request.model";
 import { BillingSchema } from "src/modules/billing/billing.model";
 import { IncomeSchema } from "src/modules/income/income.model";
@@ -50,16 +48,6 @@ const models = {
 	'UserAnalytics': {
 		name: 'UserAnalytics',
 		schema: UserAnalyticsSchema
-	},
-
-	'Verification': {
-		name: 'Verification',
-		schema: VerificationSchema
-	},
-
-	'PasswordReset': {
-		name: 'PasswordReset',
-		schema: PasswordResetSchema
 	},
 
 	'HouseJoinRequest': {

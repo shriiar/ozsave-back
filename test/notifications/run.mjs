@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
+import { makeTestLogin } from '../_login.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const require = createRequire(path.join(ROOT, 'package.json'));
@@ -16,7 +17,6 @@ const { MongoClient, ObjectId } = require('mongodb');
 const API = process.env.TEST_API ?? 'http://localhost:3001/api';
 const LOG = process.env.SERVER_LOG;
 if (!LOG) throw new Error('Set SERVER_LOG to the test server log file');
-const PASSWORD = 'Aa123456';
 const PEOPLE = { ana: 'Ana Admin', bo: 'Bo Member', cy: 'Cy Member' };
 const email = (k) => `notif.${k}@example.com`;
 
@@ -34,6 +34,7 @@ const client = new MongoClient(env.DATABASE_HOST);
 await client.connect();
 const db = client.db('ozsave-test');
 if (db.databaseName !== 'ozsave-test') throw new Error('Refusing to run outside ozsave-test');
+const testLogin = makeTestLogin(env, db.collection('users'));
 
 async function call(token, method, url, body) {
     const res = await fetch(API + url, {
@@ -79,7 +80,6 @@ async function cleanup() {
     const hids = houses.map((h) => h._id);
     for (const c of ['costs', 'billings', 'balances']) await db.collection(c).deleteMany({ $or: [{ house: { $in: hids } }, { paidBy: { $in: ids } }] });
     await db.collection('housejoinrequests').deleteMany({ user: { $in: ids } });
-    await db.collection('verifications').deleteMany({ user: { $in: ids } });
     await db.collection('useranalytics').deleteMany({ $or: [{ user: { $in: ids } }, { house: { $in: hids } }] });
     await db.collection('houses').deleteMany({ _id: { $in: hids } });
     await db.collection('users').deleteMany({ _id: { $in: ids } });
@@ -87,17 +87,14 @@ async function cleanup() {
 
 await cleanup();
 try {
-    // ---- three verified accounts
+    // ---- three accounts (made directly: people sign up with Google or Apple, which a test can't do)
     for (const [k, name] of Object.entries(PEOPLE)) {
-        must(await call(null, 'POST', '/auth/signUp', { name, email: email(k), password: PASSWORD }), `sign up ${k}`);
-        const line = fs.readFileSync(LOG, 'utf8').split('\n').filter((l) => l.includes(`to=${email(k)}`)).at(-1);
-        const code = line.match(/subject=(\d{6})/)[1];
-        must(await call(null, 'PUT', '/verification/verify', { email: email(k), code }), `verify ${k}`);
-        const login = must(await call(null, 'POST', '/auth/login', { email: email(k), password: PASSWORD }), `login ${k}`);
-        const u = await db.collection('users').findOne({ email: email(k) });
-        U[k] = { id: u._id.toString(), token: login.data.accessToken };
+        const now = new Date();
+        const { insertedId } = await db.collection('users').insertOne({ name, email: email(k), role: 'user', house: null, houseInvitations: [], tokenVersion: 0, createdAt: now, updatedAt: now });
+        const login = must(await testLogin(email(k)), `login ${k}`);
+        U[k] = { id: insertedId.toString(), token: login.data.accessToken };
     }
-    const relogin = async (k) => { U[k].token = (await call(null, 'POST', '/auth/login', { email: email(k), password: PASSWORD })).data.accessToken; };
+    const relogin = async (k) => { U[k].token = (await testLogin(email(k))).data.accessToken; };
 
     // ---- house: Ana makes it, Bo and Cy ask to join
     must(await call(U.ana.token, 'POST', '/house/create', { name: 'Notif House' }), 'create house');

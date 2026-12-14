@@ -12,9 +12,7 @@ export enum EnvVariables {
 
 	JWT_ACCESS_SECRET = 'JWT_ACCESS_SECRET',
 	JWT_ACCESS_EXPIRES_IN = 'JWT_ACCESS_EXPIRES_IN',
-	JWT_FORGOT_PASSWORD_EXPIRES_IN = 'JWT_FORGOT_PASSWORD_EXPIRES_IN',
 
-	BCRYPT_SALT_ROUNDS = 'BCRYPT_SALT_ROUNDS',
 
 	// Comma-separated OAuth client IDs (web, iOS, Android) whose Google sign-in tokens we accept
 	GOOGLE_CLIENT_IDS = 'GOOGLE_CLIENT_IDS',

@@ -27,7 +27,7 @@ export class UsersService {
 async getProfile(user: IFullUser) {
 	const populatedUser = await this.userModel
 	  .findById(user._id)
-	  .select("-password")
+	  .select("-__v -password") // old accounts may still hold a password hash from before sign-in moved to Google and Apple
 	  .populate({
 		path: "house",
 		populate: {

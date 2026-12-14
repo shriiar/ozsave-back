@@ -5,10 +5,6 @@ export interface IUser {
 	_id?: string | mongoose.Types.ObjectId;
 	name: string;
 	email: string;
-	password: string;
-
-	isVerified: boolean;
-
 	notificationsEnabled?: boolean;
 
 	house?: mongoose.Types.ObjectId;
