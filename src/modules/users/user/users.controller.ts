@@ -29,6 +29,15 @@ export class UsersController {
         return await this.usersService.getProfile(user);
     }
 
+    // What still has to be done before you can leave your house: one checklist, every step at once
+    @Get('leave-check')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ResponseMessage("Leave checklist")
+    async leaveCheck(@CurrentUser() user: IFullUser) {
+        return await this.usersService.leaveCheck(user);
+    }
+
     // leave house
     @Put('leave-house')
     @UseGuards(RolesGuard)

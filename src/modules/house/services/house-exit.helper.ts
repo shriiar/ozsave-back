@@ -26,6 +26,47 @@ export function runningBillsFilter(houseId: Types.ObjectId) {
 }
 
 /**
+ * What stops someone leaving, all at once: money owed either way (one line per person) and running
+ * bills someone else pays that are split with only them. Used by the leave rules and by the
+ * "before you can leave" checklist, so both always agree.
+ */
+export async function exitBlockers({ balanceModel, billingModel, houseId, memberId, session }: {
+    balanceModel: Model<Balance>;
+    billingModel: Model<Billing>;
+    houseId: Types.ObjectId | string;
+    memberId: Types.ObjectId | string;
+    session?: ClientSession;
+}) {
+    const house = new mongoose.Types.ObjectId(String(houseId));
+    const member = new mongoose.Types.ObjectId(String(memberId));
+
+    const open = await balanceModel
+        .find({ house, amountCents: { $gt: 0 }, $or: [{ from: member }, { to: member }] })
+        .select({ from: 1, to: 1, amountCents: 1 })
+        .session(session ?? null)
+        .lean();
+    const otherIds = open.map(b => (member.equals(b.from) ? b.to : b.from));
+    const people = otherIds.length
+        ? await balanceModel.db.collection('users').find({ _id: { $in: otherIds } }, { projection: { name: 1 }, session }).toArray()
+        : [];
+    const nameOf = (id: Types.ObjectId) => String(people.find(p => p._id.equals(id))?.name ?? 'Someone');
+    // `from` owes `to`
+    const owing = open.map(b => {
+        const youOwe = member.equals(b.from);
+        const other = youOwe ? b.to : b.from;
+        return { userId: String(other), name: nameOf(other), cents: b.amountCents || 0, youOwe };
+    });
+
+    const onlyThem = await billingModel
+        .find({ ...runningBillsFilter(house), paidBy: { $ne: member }, sharedBy: [member] })
+        .select({ name: 1 })
+        .session(session ?? null)
+        .lean();
+
+    return { owing, onlyThemBills: onlyThem.map(b => String(b.name)) };
+}
+
+/**
  * Checks someone can leave and tidies their bills. In order:
  *  1. Money owing either way blocks it (they can't settle up once they're out).
  *  2. A bill someone else pays that's split with only them blocks it (it would be split with no one).
@@ -42,28 +83,19 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
     const who = you ? 'You' : name || 'This member';
     const problems: string[] = [];
 
+    const { owing, onlyThemBills } = await exitBlockers({ balanceModel, billingModel, houseId: house, memberId: member, session });
+
     // 1) Money owing either way
-    const open = await balanceModel
-        .find({ house, amountCents: { $gt: 0 }, $or: [{ from: member }, { to: member }] })
-        .select({ amountCents: 1 })
-        .session(session)
-        .lean();
-    if (open.length) {
-        const cents = open.reduce((sum, b) => sum + (b.amountCents || 0), 0);
+    if (owing.length) {
+        const cents = owing.reduce((sum, o) => sum + o.cents, 0);
         problems.push(`${who} still ${you ? 'have' : 'has'} $${(cents / 100).toFixed(2)} to settle up in this house.`);
     }
 
     // 2) A running bill someone else pays, split with only them
-    const running = runningBillsFilter(house);
-    const onlyThem = await billingModel
-        .find({ ...running, paidBy: { $ne: member }, sharedBy: [member] })
-        .select({ name: 1 })
-        .session(session)
-        .lean();
-    if (onlyThem.length) {
-        const list = onlyThem.map(b => b.name).join(', ');
+    if (onlyThemBills.length) {
+        const list = onlyThemBills.join(', ');
         problems.push(
-            `${onlyThem.length === 1 ? 'The bill' : 'The bills'} ${list} ${onlyThem.length === 1 ? 'is' : 'are'} only split with ${you ? 'you' : who}. Change who ${onlyThem.length === 1 ? "it's" : "they're"} split with first.`,
+            `${onlyThemBills.length === 1 ? 'The bill' : 'The bills'} ${list} ${onlyThemBills.length === 1 ? 'is' : 'are'} only split with ${you ? 'you' : who}. Change who ${onlyThemBills.length === 1 ? "it's" : "they're"} split with first.`,
         );
     }
 
@@ -100,6 +132,7 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
         await billingModel.updateMany({ _id: { $in: ownOnly.map(b => b._id) } }, { $set: { house: null } }, { session });
     }
     // Off the split of running bills others pay, so later costs aren't shared with someone who left
+    const running = runningBillsFilter(house);
     await billingModel.updateMany({ ...running, sharedBy: member }, { $pull: { sharedBy: member } }, { session });
     // A bill now only for the person who pays it is personal, like any other bill only one person is on
     await billingModel.updateMany(

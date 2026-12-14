@@ -9,6 +9,7 @@ import { selectEnv } from './common/env/config';
 import { UsersModule } from './modules/users/user/users.module';
 import { GlobalLoggerMiddleware } from './middlewares/globalLogger';
 import { AuthModule } from './modules/auth/auth.module';
+import { TestLoginModule, testLoginEnabled } from './modules/test-login/test-login.module';
 import { HouseModule } from './modules/house/house.module';
 import { AdminModule } from './modules/users/admin/admin.module';
 import { CostModule } from './modules/cost/cost.module';
@@ -55,6 +56,8 @@ import { DeepseekModule } from './modules/deepseek/deepseek.module';
 		SettlementModule,
 		GemeniModule,
 		DeepseekModule,
+		// TEST ONLY: dummy-account sign-in, loaded only by `yarn start:test` on the ozsave-test database
+		...(testLoginEnabled() ? [TestLoginModule] : []),
 	],
 	controllers: [],
 	providers: [Logger, UserCostAnalyticsService, { provide: APP_GUARD, useClass: HttpThrottlerGuard }],

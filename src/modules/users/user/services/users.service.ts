@@ -7,7 +7,7 @@ import { IFullUser, IUser } from '../users.interface';
 import { House } from 'src/modules/house/house.model';
 import { Balance } from 'src/modules/balance/balance.model';
 import { Billing } from 'src/modules/billing/billing.model';
-import { prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
+import { exitBlockers, prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
 import { COLLECTIONS, REFERENCE } from 'src/common/config/consts';
 import { CLIENT_RENEG_LIMIT } from 'tls';
 
@@ -39,6 +39,63 @@ async getProfile(user: IFullUser) {
   
 	return populatedUser;
   }
+
+	/**
+	 * Everything that has to happen before this person can leave their house, all at once, so the app
+	 * can show one checklist instead of refusing one reason at a time. Each step says whether it's done.
+	 *  - settle: owes or is owed money (one line per person)
+	 *  - bills:  running bills someone else pays that are split with only them
+	 *  - admin:  they're the admin and others are in the house, so they hand it over first
+	 * `aloneAdmin` means leaving deletes the house (nobody to hand it to).
+	 */
+	async leaveCheck(user: IUser) {
+		const me = await this.userModel.findById(user._id).select({ house: 1 }).lean();
+		if (!me?.house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [] };
+
+		const house = await this.houseModel.findById(me.house).select({ name: 1, admin: 1, members: 1 }).lean();
+		if (!house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [] };
+
+		const myId = new Types.ObjectId(String(user._id));
+		const isAdmin = !!house.admin && myId.equals(house.admin);
+		const others = (house.members ?? []).filter((m) => !myId.equals(m));
+		const aloneAdmin = isAdmin && others.length === 0;
+
+		const steps: { key: 'settle' | 'bills' | 'admin'; done: boolean; title: string; items: string[] }[] = [];
+
+		// Alone in the house there's nobody to settle with or hand bills to; leaving deletes the house
+		if (!aloneAdmin) {
+			const { owing, onlyThemBills } = await exitBlockers({
+				balanceModel: this.balanceModel,
+				billingModel: this.billingModel,
+				houseId: house._id,
+				memberId: myId,
+			});
+			const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+			steps.push({
+				key: 'settle',
+				done: owing.length === 0,
+				title: owing.length ? 'Settle up with everyone' : 'Settled up',
+				items: owing.map((o) => (o.youOwe ? `You owe ${o.name} ${money(o.cents)}` : `${o.name} owes you ${money(o.cents)}: they settle up with you, then you accept it`)),
+			});
+			steps.push({
+				key: 'bills',
+				done: onlyThemBills.length === 0,
+				title: onlyThemBills.length ? 'Change who these bills are split with' : 'No bills split only with you',
+				items: onlyThemBills.map((b) => `${b} is split only with you`),
+			});
+		}
+		if (isAdmin && others.length) {
+			steps.push({ key: 'admin', done: false, title: 'Make someone else the admin', items: [] });
+		}
+
+		return {
+			inHouse: true,
+			houseName: house.name,
+			aloneAdmin,
+			canLeave: steps.every((st) => st.done),
+			steps,
+		};
+	}
 
 	// leave house
 	async leaveHouse(user: IUser, confirmBills = false) {

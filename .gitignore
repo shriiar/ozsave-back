@@ -37,3 +37,5 @@ lerna-debug.log*
 # Environment variables
 .env.local
 .env.stg
+# Test-only dummy account logins (see test/seed-test-accounts.mjs)
+test/test-accounts.local.json
