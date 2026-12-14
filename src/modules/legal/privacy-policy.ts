@@ -8,7 +8,7 @@ function escapeHtml(s: string) {
 }
 
 // Where privacy questions go. PRIVACY_CONTACT_EMAIL on the server overrides it.
-const DEFAULT_CONTACT = 'fahimshriiar@gmail.com';
+const DEFAULT_CONTACT = 'shriiardev@gmail.com';
 
 export function privacyPolicyHtml(contactEmail?: string) {
 	const email = (contactEmail ?? '').trim() || DEFAULT_CONTACT;
