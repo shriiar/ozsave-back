@@ -26,6 +26,9 @@ export enum EnvVariables {
 	APPLE_KEY_ID = 'APPLE_KEY_ID',
 	APPLE_PRIVATE_KEY = 'APPLE_PRIVATE_KEY',
 
+	// Shown on the privacy policy page (/api/privacy) as the address for privacy questions
+	PRIVACY_CONTACT_EMAIL = 'PRIVACY_CONTACT_EMAIL',
+
 	OPENAI_KEY = 'OPENAI_KEY',
 
 	BREVO_API_KEY = 'BREVO_API_KEY',
