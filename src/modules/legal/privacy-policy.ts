@@ -7,9 +7,11 @@ function escapeHtml(s: string) {
 	return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }
 
-/** `contactEmail` comes from PRIVACY_CONTACT_EMAIL on the server; without it, people are pointed to the App Store page. */
+// Where privacy questions go. PRIVACY_CONTACT_EMAIL on the server overrides it.
+const DEFAULT_CONTACT = 'fahimshriiar@gmail.com';
+
 export function privacyPolicyHtml(contactEmail?: string) {
-	const email = (contactEmail ?? '').trim();
+	const email = (contactEmail ?? '').trim() || DEFAULT_CONTACT;
 	const contact = email
 		? `email <a href="mailto:${escapeHtml(email)}">${escapeHtml(email)}</a>`
 		: 'contact us through the OzSave page on the App Store';
@@ -64,7 +66,7 @@ We don't sell your information and we don't show ads.</p>
 <ul>
   <li>To run the app: sign you in, show your house's costs and bills, work out balances and repeat bills on their due dates.</li>
   <li>To notify you when someone adds or changes something you're part of, when a payment needs confirming, and about house requests.</li>
-  <li>To read receipts and to write the optional spending summary on your Dashboard.</li>
+  <li>To turn a scanned receipt into items.</li>
   <li>To keep the service secure, prevent abuse and fix bugs.</li>
 </ul>
 
@@ -80,7 +82,6 @@ Your income and your own personal costs and bills are only visible to you.</p>
   <li><strong>Apple and Google</strong> verify who you are when you sign in with them.</li>
   <li><strong>Expo</strong> (with Apple's push service) delivers notifications.</li>
   <li><strong>DeepSeek</strong> receives the text of a receipt you scan, to turn it into items. Your name and email aren't sent.</li>
-  <li><strong>Google Gemini</strong> receives spending and income totals by category to write your Dashboard summary. Your name and email aren't sent.</li>
 </ul>
 <p>These providers may store data outside Australia, including in the United States.
 We may also share information if the law requires it.</p>
