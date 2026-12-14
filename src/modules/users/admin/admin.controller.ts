@@ -20,6 +20,18 @@ export class AdminController {
         private readonly adminService: AdminService,
     ) { }
 
+    // What still has to happen before this member can be removed: one checklist, every step at once
+    @Get('remove-check/:userId')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.admin)
+    @ResponseMessage("Remove checklist")
+    async removeCheck(
+        @Param('userId', ValidateMongoId) userId: string,
+        @CurrentUser() user: IFullUser,
+    ) {
+        return await this.adminService.removeCheck(userId, user);
+    }
+
     // remove user from house
     @Put('remove-user/:userId')
     @UseGuards(RolesGuard)

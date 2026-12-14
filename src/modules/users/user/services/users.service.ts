@@ -7,7 +7,7 @@ import { IFullUser, IUser } from '../users.interface';
 import { House } from 'src/modules/house/house.model';
 import { Balance } from 'src/modules/balance/balance.model';
 import { Billing } from 'src/modules/billing/billing.model';
-import { exitBlockers, prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
+import { exitChecklist, ExitStep, prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
 import { COLLECTIONS, REFERENCE } from 'src/common/config/consts';
 import { CLIENT_RENEG_LIMIT } from 'tls';
 
@@ -50,39 +50,30 @@ async getProfile(user: IFullUser) {
 	 */
 	async leaveCheck(user: IUser) {
 		const me = await this.userModel.findById(user._id).select({ house: 1 }).lean();
-		if (!me?.house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [] };
+		if (!me?.house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [], billsGoing: [] };
 
 		const house = await this.houseModel.findById(me.house).select({ name: 1, admin: 1, members: 1 }).lean();
-		if (!house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [] };
+		if (!house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [], billsGoing: [] };
 
 		const myId = new Types.ObjectId(String(user._id));
 		const isAdmin = !!house.admin && myId.equals(house.admin);
 		const others = (house.members ?? []).filter((m) => !myId.equals(m));
 		const aloneAdmin = isAdmin && others.length === 0;
 
-		const steps: { key: 'settle' | 'bills' | 'admin'; done: boolean; title: string; items: string[] }[] = [];
+		const steps: ExitStep[] = [];
+		let billsGoing: string[] = [];
 
 		// Alone in the house there's nobody to settle with or hand bills to; leaving deletes the house
 		if (!aloneAdmin) {
-			const { owing, onlyThemBills } = await exitBlockers({
+			const list = await exitChecklist({
 				balanceModel: this.balanceModel,
 				billingModel: this.billingModel,
 				houseId: house._id,
 				memberId: myId,
+				name: null,
 			});
-			const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-			steps.push({
-				key: 'settle',
-				done: owing.length === 0,
-				title: owing.length ? 'Settle up with everyone' : 'Settled up',
-				items: owing.map((o) => (o.youOwe ? `You owe ${o.name} ${money(o.cents)}` : `${o.name} owes you ${money(o.cents)}: they settle up with you, then you accept it`)),
-			});
-			steps.push({
-				key: 'bills',
-				done: onlyThemBills.length === 0,
-				title: onlyThemBills.length ? 'Change who these bills are split with' : 'No bills split only with you',
-				items: onlyThemBills.map((b) => `${b} is split only with you`),
-			});
+			steps.push(...list.steps);
+			billsGoing = list.billsGoing;
 		}
 		if (isAdmin && others.length) {
 			steps.push({ key: 'admin', done: false, title: 'Make someone else the admin', items: [] });
@@ -94,6 +85,7 @@ async getProfile(user: IFullUser) {
 			aloneAdmin,
 			canLeave: steps.every((st) => st.done),
 			steps,
+			billsGoing,
 		};
 	}
 
@@ -152,7 +144,6 @@ async getProfile(user: IFullUser) {
 				memberId: user._id,
 				name: null,
 				session,
-				confirmBills,
 			});
 
 			// update user

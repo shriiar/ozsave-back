@@ -4,7 +4,7 @@ import mongoose, { Model, Types } from 'mongoose';
 import { House } from 'src/modules/house/house.model';
 import { Balance } from 'src/modules/balance/balance.model';
 import { Billing } from 'src/modules/billing/billing.model';
-import { prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
+import { exitChecklist, prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
 import { User } from '../../user/users.model';
 import { IUser } from '../../user/users.interface';
 import { COLLECTIONS } from 'src/common/config/consts';
@@ -22,6 +22,24 @@ export class AdminService {
     ) { }
 
     // remove user from house
+    /** What still has to happen before the admin can remove this member, every step at once. */
+    async removeCheck(userId: string, user: IUser) {
+        const admin = await this.userModel.findById(user._id).select({ house: 1 }).lean();
+        const member = await this.userModel.findById(userId).select({ name: 1, house: 1 }).lean();
+        if (!admin?.house || !member?.house || !member.house.equals(admin.house) || String(member._id) === String(user._id)) {
+            throw new Error('Member not found');
+        }
+        const name = String(member.name || 'This member').split(' ')[0];
+        const { steps, billsGoing } = await exitChecklist({
+            balanceModel: this.balanceModel,
+            billingModel: this.billingModel,
+            houseId: admin.house,
+            memberId: member._id,
+            name,
+        });
+        return { name: member.name, canRemove: steps.every((st) => st.done), steps, billsGoing };
+    }
+
     async removeUser(userId: string, user: IUser, confirmBills = false) {
 
         // Start a session
@@ -65,7 +83,6 @@ export class AdminService {
                 memberId,
                 name: member.name,
                 session,
-                confirmBills,
             });
 
             // update user
