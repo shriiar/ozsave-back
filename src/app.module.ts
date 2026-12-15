@@ -29,6 +29,7 @@ import { UserCostAnalyticsService } from './modules/user-analytics/services/user
 import { SettlementModule } from './modules/settlement/settlement.module';
 import { GemeniModule } from './modules/gemeni/gemeni.module';
 import { DeepseekModule } from './modules/deepseek/deepseek.module';
+import { PlansModule } from './modules/plans/plans.module';
 
 @Module({
 	imports: [
@@ -57,6 +58,7 @@ import { DeepseekModule } from './modules/deepseek/deepseek.module';
 		SettlementModule,
 		GemeniModule,
 		DeepseekModule,
+		PlansModule,
 		LegalModule,
 		// TEST ONLY: dummy-account sign-in, loaded only by `yarn start:test` on the ozsave-test database
 		...(testLoginEnabled() ? [TestLoginModule] : []),

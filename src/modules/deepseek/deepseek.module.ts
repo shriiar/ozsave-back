@@ -5,6 +5,7 @@ import { DeepseekReceiptService } from './services/deepseek-receipt.service';
 import { DatabaseModule } from 'src/common/database/database.module';
 import { UsersModule } from 'src/modules/users/user/users.module';
 import { CostModule } from '../cost/cost.module';
+import { PlansModule } from '../plans/plans.module';
 
 /**
  * Everything that talks to DeepSeek lives here. The API key never leaves the backend.
@@ -14,7 +15,8 @@ import { CostModule } from '../cost/cost.module';
   imports: [
     DatabaseModule,
     UsersModule,
-    CostModule
+    CostModule,
+    PlansModule,
   ],
   controllers: [DeepseekController],
   providers: [DeepseekService, DeepseekReceiptService],

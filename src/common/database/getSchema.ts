@@ -9,6 +9,7 @@ import { IncomeSchema } from "src/modules/income/income.model";
 import { PaySchema } from "src/modules/income/pay.model";
 import { UserAnalyticsSchema } from "src/modules/user-analytics/user-analytics.model";
 import { SettlementSchema } from "src/modules/settlement/settlement.model";
+import { AiUsageSchema } from "src/modules/plans/ai-usage.model";
 
 const models = {
 	'User': {
@@ -59,6 +60,11 @@ const models = {
 	'HouseJoinRequest': {
 		name: 'HouseJoinRequest',
 		schema: HouseJoinRequestSchema
+	},
+
+	'AiUsage': {
+		name: 'AiUsage',
+		schema: AiUsageSchema
 	}
 }
 
