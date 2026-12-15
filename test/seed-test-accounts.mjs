@@ -88,7 +88,7 @@ try {
     const houses = (await db.collection('houses').find({ members: { $in: ids } }).toArray())
         .filter(h => h.members.every(m => ids.some(i => i.equals(m))))
         .map(h => h._id);
-    for (const col of ['costs', 'billings', 'balances', 'settlements', 'incomes', 'useranalytics', 'housejoinrequests']) {
+    for (const col of ['costs', 'billings', 'balances', 'settlements', 'incomes', 'pays', 'useranalytics', 'housejoinrequests']) {
         await db.collection(col).deleteMany({ $or: [{ house: { $in: houses } }, { user: { $in: ids } }, { paidBy: { $in: ids } }, { payTo: { $in: ids } }, { userId: { $in: ids } }] });
     }
     await db.collection('houses').deleteMany({ _id: { $in: houses } });

@@ -13,9 +13,9 @@ export class File {
 const FileSchema = SchemaFactory.createForClass(File);
 
 export enum IncomeStatus {
-  confirmed = 'confirmed', // counts in analytics
-  pending = 'pending',     // imported/guessed, needs approval
-  ignored = 'ignored',     // user declined
+  confirmed = 'confirmed', // received: counts in analytics
+  pending = 'pending',     // not here yet (future date) or waiting for the person to confirm it
+  ignored = 'ignored',     // "didn't get paid": kept so the payday isn't made again, never counted
 }
 
 export enum IncomeSource {
@@ -72,6 +72,22 @@ export class Income {
   @Prop({ required: false, default: null })
   notes: string;
 
+  // Received or not. Only confirmed income counts in the person's analytics.
+  @Prop({ type: String, enum: Object.values(IncomeStatus), default: IncomeStatus.confirmed, index: true })
+  status: IncomeStatus;
+
+  // The pay this payday came from (null for one-off money)
+  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'Pay', default: null })
+  pay: Types.ObjectId | null;
+
+  // The scheduled payday ('YYYY-MM-DD'); stays put when it arrived on another date
+  @Prop({ type: String, default: null })
+  payday: string | null;
+
+  // When the "did it arrive?" push went out
+  @Prop({ type: Date, default: null })
+  notifiedAt: Date | null;
+
   @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
   addedBy: Types.ObjectId;
 
@@ -107,4 +123,6 @@ IncomeSchema.set('toObject', { virtuals: true });
 
 // indexes (fast lists + filters)
 IncomeSchema.index({ addedBy: 1, date: -1 });
+// one income per payday of a pay
+IncomeSchema.index({ pay: 1, payday: 1 }, { unique: true, partialFilterExpression: { pay: { $type: 'objectId' } } });
 IncomeSchema.index({ addedBy: 1, amountCents: -1 });

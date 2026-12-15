@@ -296,6 +296,20 @@ export class NotificationService {
         );
     }
 
+    /* ------------------------------ income ------------------------------ */
+
+    /** Payday: ask the person whether their pay came in */
+    paydayDue(userId: Id, income: { _id?: Id; name: string; amountCents: number }) {
+        this.fire([
+            {
+                to: str(userId),
+                title: `Did your ${income.name} pay arrive?`,
+                body: `${money(income.amountCents)} was due today. Tap to confirm it.`,
+                data: { type: 'income-confirm', id: str(income._id) },
+            },
+        ]);
+    }
+
     /* ------------------------------ house ------------------------------ */
 
     joinRequestReceived(houseId: Id, requester: Actor) {
