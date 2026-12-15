@@ -9,6 +9,12 @@ import { IUser } from 'src/modules/users/user/users.interface';
 import { User } from 'src/modules/users/user/users.model';
 import { Billing } from 'src/modules/billing/billing.model';
 import { BillingFrequency } from 'src/modules/billing/billing.interface';
+import { Income, IncomeStatus } from 'src/modules/income/income.model';
+import { Pay } from 'src/modules/income/pay.model';
+import { addDays, dateToDayKey, dayKeyToDate, paydaysBetween, todayKey as payTodayKey } from 'src/modules/income/pay-schedule';
+
+/** Income not received yet, per day: still to come (day ahead) or not confirmed (day has passed) */
+type LiveIncome = Map<string, { toComeCents: number; notConfirmedCents: number }>;
 
 type RangeKey = '7d' | '14d' | '30d';
 
@@ -27,8 +33,106 @@ export class UserAnalyticsService {
     @InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
     @InjectModel(User.name) private readonly userModel: Model<User>,
     @InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
+    @InjectModel(Income.name) private readonly incomeModel: Model<Income>,
+    @InjectModel(Pay.name) private readonly payModel: Model<Pay>,
     @InjectConnection() private readonly connection: mongoose.Connection,
   ) { }
+
+  /**
+   * Income that hasn't been received yet, by day, between two day keys:
+   * paydays waiting to be confirmed and one-off money dated ahead (stored, status pending),
+   * plus paydays worked out from each pay's schedule that haven't been made yet.
+   * "Didn't get paid" ones are left out.
+   */
+  private async liveIncome(userId: any, from: string, to: string): Promise<LiveIncome> {
+    const me = new Types.ObjectId(String(userId));
+    const today = payTodayKey();
+    const out: LiveIncome = new Map();
+    const add = (day: string, cents: number) => {
+      const cur = out.get(day) ?? { toComeCents: 0, notConfirmedCents: 0 };
+      if (day > today) cur.toComeCents += cents;
+      else cur.notConfirmedCents += cents;
+      out.set(day, cur);
+    };
+    const [pending, pays] = await Promise.all([
+      this.incomeModel
+        .find({ addedBy: me, status: IncomeStatus.pending, date: { $gte: dayKeyToDate(from), $lt: dayKeyToDate(addDays(to, 1)) } })
+        .select({ date: 1, amountCents: 1 })
+        .lean(),
+      this.payModel.find({ user: me }).lean(),
+    ]);
+    for (const i of pending) add(dateToDayKey(i.date), i.amountCents);
+    for (const p of pays) {
+      const start = addDays(p.generatedThrough, 1);
+      for (const d of paydaysBetween(p, start > from ? start : from, to)) add(d, p.amountCents);
+    }
+    return out;
+  }
+
+  /** Paydays and one-off money whose day has come but nobody has confirmed (any date) */
+  private async toConfirmTotals(userId: any) {
+    const me = new Types.ObjectId(String(userId));
+    const today = payTodayKey();
+    const [pending, pays] = await Promise.all([
+      this.incomeModel
+        .find({ addedBy: me, status: IncomeStatus.pending, date: { $lt: dayKeyToDate(addDays(today, 1)) } })
+        .select({ amountCents: 1 })
+        .lean(),
+      this.payModel.find({ user: me, generatedThrough: { $lt: today } }).lean(),
+    ]);
+    let count = pending.length;
+    let cents = pending.reduce((s, i) => s + i.amountCents, 0);
+    for (const p of pays) {
+      const days = paydaysBetween(p, addDays(p.generatedThrough, 1), today);
+      count += days.length;
+      cents += days.length * p.amountCents;
+    }
+    return { count, amount: this.toDollars(cents) };
+  }
+
+  /** Income per pay (one-off money together) for a run of days: received and not received yet */
+  private async incomeByPay(userId: any, keys: string[]) {
+    if (!keys.length) return [];
+    const me = new Types.ObjectId(String(userId));
+    const from = keys[0];
+    const to = keys[keys.length - 1];
+    const range = { $gte: dayKeyToDate(from), $lt: dayKeyToDate(addDays(to, 1)) };
+    const [rows, pays] = await Promise.all([
+      this.incomeModel
+        .find({ addedBy: me, date: range, status: { $ne: IncomeStatus.ignored } })
+        .select({ pay: 1, status: 1, amountCents: 1 })
+        .lean(),
+      this.payModel.find({ user: me }).lean(),
+    ]);
+    const by = new Map<string, { pay: string | null; name: string; receivedCents: number; expectedCents: number }>();
+    const slot = (payId: string | null, name: string) => {
+      const key = payId ?? 'one-off';
+      if (!by.has(key)) by.set(key, { pay: payId, name, receivedCents: 0, expectedCents: 0 });
+      return by.get(key)!;
+    };
+    const payName = new Map(pays.map((p) => [String(p._id), p.name]));
+    for (const r of rows) {
+      const id = r.pay ? String(r.pay) : null;
+      const s = slot(id && payName.has(id) ? id : null, id && payName.has(id) ? payName.get(id)! : 'One-off money');
+      if (r.status === IncomeStatus.pending) s.expectedCents += r.amountCents;
+      else s.receivedCents += r.amountCents;
+    }
+    for (const p of pays) {
+      const start = addDays(p.generatedThrough, 1);
+      const days = paydaysBetween(p, start > from ? start : from, to);
+      if (days.length) slot(String(p._id), p.name).expectedCents += days.length * p.amountCents;
+    }
+    return [...by.values()]
+      .filter((r) => r.receivedCents + r.expectedCents > 0)
+      .sort((a, b) => b.receivedCents + b.expectedCents - (a.receivedCents + a.expectedCents))
+      .map((r) => ({
+        pay: r.pay,
+        name: r.name,
+        received: this.toDollars(r.receivedCents),
+        notReceived: this.toDollars(r.expectedCents),
+        total: this.toDollars(r.receivedCents + r.expectedCents),
+      }));
+  }
 
   async getPeriodDashboard(
     user: IUser,
@@ -60,10 +164,16 @@ export class UserAnalyticsService {
 
     const byDayKey = this.mergeDayDocs(docs as any[]);
 
+    // Income not received yet comes from pays and waiting paydays, not from the stored totals
+    const sortedKeys = [...allKeys].sort();
+    const live = await this.liveIncome(user._id, sortedKeys[0], sortedKeys[sortedKeys.length - 1]);
+
     const buildRowsAndTotals = (keys: string[]) => {
       let totalCost = 0;
       let totalManual = 0;
       let totalEstimate = 0;
+      let totalToCome = 0;
+      let totalNotConfirmed = 0;
 
       const rows: Row[] = keys.map((dayKey) => {
         const d = byDayKey.get(dayKey);
@@ -72,13 +182,19 @@ export class UserAnalyticsService {
 
         const incomeBySource = d?.incomeBySource ?? {};
         const manualCents = Number(incomeBySource?.manual) || 0;
-        const estimateCents = Number(incomeBySource?.estimate) || 0;
+        const l = live.get(dayKey);
+        const toComeCents = l?.toComeCents ?? 0;
+        const notConfirmedCents = l?.notConfirmedCents ?? 0;
+        // "estimate" = not received yet (still to come + not confirmed), as older app versions read it
+        const estimateCents = toComeCents + notConfirmedCents;
 
         const netCents = manualCents + estimateCents - costCents;
 
         totalCost += costCents;
         totalManual += manualCents;
         totalEstimate += estimateCents;
+        totalToCome += toComeCents;
+        totalNotConfirmed += notConfirmedCents;
 
         return { dayKey, costCents, manualCents, estimateCents, netCents };
       });
@@ -89,6 +205,8 @@ export class UserAnalyticsService {
           costCents: totalCost,
           manualCents: totalManual,
           estimateCents: totalEstimate,
+          toComeCents: totalToCome,
+          notConfirmedCents: totalNotConfirmed,
           netConfirmedCents: totalManual - totalCost,
           netProjectedCents: totalManual + totalEstimate - totalCost,
         },
@@ -105,6 +223,8 @@ export class UserAnalyticsService {
       income: {
         manual: this.toDollars(t.manualCents),
         estimate: this.toDollars(t.estimateCents),
+        toCome: this.toDollars(t.toComeCents),
+        notConfirmed: this.toDollars(t.notConfirmedCents),
       },
       netConfirmed: this.toDollars(t.netConfirmedCents),
       netProjected: this.toDollars(t.netProjectedCents),
@@ -204,10 +324,17 @@ export class UserAnalyticsService {
       incomeMetrics,
     });
 
-    const [smartAlerts, billingSavingsPlanner] = await Promise.all([
+    const [smartAlerts, billingSavingsPlanner, incomeByPay, incomeToConfirm] = await Promise.all([
       this.buildSmartAlerts(user, { range, categoryInsights, incomeMetrics }),
       this.buildBillingSavingsPlanner(user, endDayKey),
+      this.incomeByPay(user._id, currentKeys),
+      this.toConfirmTotals(user._id),
     ]);
+
+    // about how much a day, received or not, over the period
+    const incomePerDay = currentKeys.length
+      ? this.toDollars(Math.round((cur.totals.manualCents + cur.totals.estimateCents) / currentKeys.length))
+      : 0;
 
     return {
       range,
@@ -221,11 +348,16 @@ export class UserAnalyticsService {
         income: {
           manual: cur.rows.map((r) => this.toDollars(r.manualCents)),
           estimate: cur.rows.map((r) => this.toDollars(r.estimateCents)),
+          toCome: cur.rows.map((r) => this.toDollars(live.get(r.dayKey)?.toComeCents ?? 0)),
+          notConfirmed: cur.rows.map((r) => this.toDollars(live.get(r.dayKey)?.notConfirmedCents ?? 0)),
         },
         net: cur.rows.map((r) => this.toDollars(r.netCents)),
       },
 
       summary: curSummary,
+      incomePerDay,
+      incomeByPay,
+      incomeToConfirm,
 
       breakdown: {
         costByCategory: pie,
@@ -427,37 +559,20 @@ export class UserAnalyticsService {
 
     const out: Array<{ title: string; detail?: string; severity: 'good' | 'warn' | 'bad' }> = [];
 
-    const rel = incomeMetrics.reliability.confirmedRatioPct;
-
-    if (rel !== null && rel < 40) {
-      out.push({
-        title: 'Income is mostly unconfirmed',
-        detail: `Only ${rel}% of your income is manual. The rest is estimated (last ${range}).`,
-        severity: 'warn',
-      });
-    }
-
-    if (incomeMetrics.missingManualDays >= 3) {
-      out.push({
-        title: 'Missing manual income logs',
-        detail: `You logged 0 manual income on ${incomeMetrics.missingManualDays} day(s) in the last ${range}.`,
-        severity: 'warn',
-      });
-    }
-
+    // Paydays come by themselves now, so no "log income every day" nudges.
     const cov = incomeMetrics.coverage.confirmedPct;
     if (cov !== null && cov < 80) {
       out.push({
-        title: 'Costs not covered by confirmed income',
-        detail: `Confirmed income covered only ${cov}% of costs in the last ${range}.`,
+        title: 'Spending more than you received',
+        detail: `Money received covered ${cov}% of your spending in the last ${range}.`,
         severity: cov < 50 ? 'bad' : 'warn',
       });
     }
 
     if (!out.length) {
       out.push({
-        title: 'Income tracking looks healthy',
-        detail: `No major income issues detected in the last ${range}.`,
+        title: 'Income looks fine',
+        detail: `What you received covered your spending in the last ${range}.`,
         severity: 'good',
       });
     }
@@ -781,26 +896,6 @@ export class UserAnalyticsService {
 
     const range = ctx?.range ?? '7d';
 
-    const rel = ctx?.incomeMetrics?.reliability?.confirmedRatioPct ?? null;
-    if (rel !== null && rel < 30) {
-      alerts.push({
-        kind: 'income',
-        severity: 'warn',
-        title: `Your income is mostly estimated`,
-        detail: `Only ${rel}% is manual in the last ${range}.`,
-      });
-    }
-
-    const missingManualDays = ctx?.incomeMetrics?.missingManualDays ?? 0;
-    if (missingManualDays >= 5) {
-      alerts.push({
-        kind: 'income',
-        severity: 'warn',
-        title: `No manual income logged on ${missingManualDays} day(s)`,
-        detail: `Last ${range}.`,
-      });
-    }
-
     const top3 = ctx?.categoryInsights?.top3 ?? [];
     const groceries = top3.find((x: any) => String(x?.category ?? '').toLowerCase() === 'groceries');
 
@@ -920,16 +1015,16 @@ export class UserAnalyticsService {
 
     if (summary.cost > summary.income.manual) {
       insights.push({
-        title: 'Spending exceeded confirmed income',
-        detail: `You spent more than your confirmed income in the last ${range}.`,
+        title: 'You spent more than you received',
+        detail: `Spending was higher than the money that came in over the last ${range}.`,
         severity: 'bad',
       });
     }
 
     if (summary.income.manual === 0 && summary.income.estimate > 0) {
       insights.push({
-        title: 'No manual income logged',
-        detail: `Only estimated income recorded for the last ${range}.`,
+        title: 'No pay confirmed yet',
+        detail: `When your pay lands, tap Received on the Income tab.`,
         severity: 'warn',
       });
     }
@@ -1095,6 +1190,17 @@ export class UserAnalyticsService {
       mtdManualCents += Number(d?.incomeBySource?.manual) || 0;
     }
 
+    // The month's pay not received yet: paydays not confirmed count too (they most likely came);
+    // "didn't get paid" ones don't
+    const live = await this.liveIncome(user._id, this.toDayKey(monthStart), this.toDayKey(monthEnd));
+    let toComeCents = 0;
+    let notConfirmedCents = 0;
+    for (const v of live.values()) {
+      toComeCents += v.toComeCents;
+      notConfirmedCents += v.notConfirmedCents;
+    }
+    const monthIncomeCents = mtdManualCents + toComeCents + notConfirmedCents;
+
     const ran: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
     const upcoming: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
 
@@ -1114,41 +1220,41 @@ export class UserAnalyticsService {
     const upcomingCents = upcoming.reduce((s, x) => s + x.amountCents, 0);
     const totalBillingCents = ranCents + upcomingCents;
 
-    // Only manual (actual bank) income counts — estimate is pre-tax projected, not additive
-    const availableAfterCostsCents = mtdManualCents - mtdCostCents;
-    const netAfterAllCents = availableAfterCostsCents - upcomingCents;
+    // What's left by the end of the month: the month's pay (received, waiting and still to come),
+    // minus spending so far and the bills still to run
+    const netAfterAllCents = monthIncomeCents - mtdCostCents - upcomingCents;
 
     const suggestions: Array<{ message: string; severity: 'good' | 'warn' | 'bad' }> = [];
 
     if (upcomingCents === 0 && totalBillingCents > 0) {
       suggestions.push({ message: 'All bills for this month have already run.', severity: 'good' });
     } else if (upcomingCents > 0) {
-      if (mtdManualCents === 0) {
+      if (monthIncomeCents === 0) {
         suggestions.push({
-          message: `No pay received yet this month — you have ${this.money(this.toDollars(upcomingCents))} in upcoming bills.`,
+          message: `No pay this month yet — you have ${this.money(this.toDollars(upcomingCents))} in upcoming bills.`,
           severity: 'warn',
         });
       } else if (netAfterAllCents >= 0) {
         suggestions.push({
-          message: `You have a ${this.money(this.toDollars(netAfterAllCents))} buffer after covering all upcoming bills.`,
+          message: `You'll have about ${this.money(this.toDollars(netAfterAllCents))} left after this month's bills.`,
           severity: 'good',
         });
       } else {
         const shortfall = this.toDollars(Math.abs(netAfterAllCents));
         suggestions.push({
-          message: `You're ${this.money(shortfall)} short to cover upcoming bills this month.`,
+          message: `You'll be about ${this.money(shortfall)} short for this month's bills.`,
           severity: 'bad',
         });
         suggestions.push({
-          message: 'Consider reducing discretionary spending or ensure your next pay covers the gap.',
+          message: 'Try spending a little less until your next pay.',
           severity: 'warn',
         });
       }
     }
 
-    if (mtdManualCents > 0 && mtdCostCents / mtdManualCents > 0.8 && upcomingCents > 0) {
+    if (monthIncomeCents > 0 && mtdCostCents / monthIncomeCents > 0.8 && upcomingCents > 0) {
       suggestions.push({
-        message: 'Spending is already above 80% of received income — upcoming bills may strain your budget.',
+        message: 'You’ve already spent over 80% of this month’s pay, with bills still to come.',
         severity: 'warn',
       });
     }
@@ -1163,6 +1269,9 @@ export class UserAnalyticsService {
       },
       budget: {
         mtdIncome: this.toDollars(mtdManualCents),
+        incomeToCome: this.toDollars(toComeCents),
+        incomeNotConfirmed: this.toDollars(notConfirmedCents),
+        monthIncome: this.toDollars(monthIncomeCents),
         mtdCosts: this.toDollars(mtdCostCents),
         bufferAfterUpcoming: this.toDollars(netAfterAllCents),
       },

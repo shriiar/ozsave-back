@@ -6,6 +6,7 @@ import { BalanceSchema } from "src/modules/balance/balance.model";
 import { HouseJoinRequestSchema } from "src/modules/house/house-join-request.model";
 import { BillingSchema } from "src/modules/billing/billing.model";
 import { IncomeSchema } from "src/modules/income/income.model";
+import { PaySchema } from "src/modules/income/pay.model";
 import { UserAnalyticsSchema } from "src/modules/user-analytics/user-analytics.model";
 import { SettlementSchema } from "src/modules/settlement/settlement.model";
 
@@ -28,6 +29,11 @@ const models = {
 	'Income': {
 		name: 'Income',
 		schema: IncomeSchema
+	},
+
+	'Pay': {
+		name: 'Pay',
+		schema: PaySchema
 	},
 
 	'Billing': {

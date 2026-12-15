@@ -6,7 +6,8 @@ import { CommonService } from 'src/common/services/common.service';
 import { House } from 'src/modules/house/house.model';
 import { AddIncomeDto, EditIncomeDto } from '../income.validation';
 import { IUser } from 'src/modules/users/user/users.interface';
-import { Income, IncomeType } from '../income.model';
+import { Income, IncomeSource, IncomeStatus, IncomeType } from '../income.model';
+import { dateToDayKey, todayKey } from '../pay-schedule';
 import * as moment from 'moment-timezone';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { toCents } from 'src/utils';
@@ -31,6 +32,15 @@ export class IncomeService {
     private readonly commonService: CommonService,
   ) { }
 
+  /** received | pending | missed | all; by default everything except "didn't get paid" */
+  private statusCond(status?: string) {
+    if (status === 'received') return { status: { $nin: [IncomeStatus.pending, IncomeStatus.ignored] } };
+    if (status === 'pending') return { status: IncomeStatus.pending };
+    if (status === 'missed') return { status: IncomeStatus.ignored };
+    if (status === 'all') return {};
+    return { status: { $ne: IncomeStatus.ignored } };
+  }
+
   async getIncomes(page: number, limit: number, filter: any, user: IUser) {
     page = page || 1;
     limit = pageLimit(limit);
@@ -51,7 +61,9 @@ export class IncomeService {
     if (from) searchCond.push({ date: { $gte: from } });
     if (to) searchCond.push({ date: { $lte: to } });
 
-    if (source) searchCond.push({ source });
+    if (source === 'estimate') searchCond.push({ status: IncomeStatus.pending });
+    else if (source) searchCond.push({ source, status: { $ne: IncomeStatus.pending } });
+    searchCond.push(this.statusCond(filter.status));
     if (incomeType) searchCond.push({ incomeType });
 
     // IMPORTANT: income belongs to current user
@@ -68,8 +80,12 @@ export class IncomeService {
           _id: 1,
           name: 1,
           date: 1,
-          status: 1,
-          source: 1,
+          status: { $ifNull: ['$status', 'confirmed'] },
+          // older app versions know "not received yet" as source estimate
+          source: { $cond: [{ $eq: ['$status', 'pending'] }, 'estimate', '$source'] },
+          pay: 1,
+          payday: 1,
+          notes: 1,
           incomeType: 1,
           amountCents: 1,
           amount: { $round: [{ $divide: ['$amountCents', 100] }, 2] },
@@ -153,7 +169,9 @@ export class IncomeService {
     if (from) searchCond.push({ date: { $gte: from } });
     if (to) searchCond.push({ date: { $lte: to } });
   
-    if (source && source !== "all") searchCond.push({ source });
+    if (source === "estimate") searchCond.push({ status: IncomeStatus.pending });
+    else if (source && source !== "all") searchCond.push({ source, status: { $ne: IncomeStatus.pending } });
+    searchCond.push(this.statusCond(filter.status));
     if (incomeType && incomeType !== "all") searchCond.push({ incomeType });
   
     // ✅ cursor (same rules as cost)
@@ -212,8 +230,12 @@ export class IncomeService {
           _id: 1,
           name: 1,
           date: 1,
-          status: 1,
-          source: 1,
+          status: { $ifNull: ['$status', 'confirmed'] },
+          // older app versions know "not received yet" as source estimate
+          source: { $cond: [{ $eq: ['$status', 'pending'] }, 'estimate', '$source'] },
+          pay: 1,
+          payday: 1,
+          notes: 1,
           incomeType: 1,
           tags: 1,
           amountCents: 1,
@@ -275,7 +297,10 @@ export class IncomeService {
           name: 1,
           date: 1,
           tags: 1,
-          source: 1,
+          source: { $cond: [{ $eq: ['$status', 'pending'] }, 'estimate', '$source'] },
+          status: { $ifNull: ['$status', 'confirmed'] },
+          pay: 1,
+          payday: 1,
           incomeType: 1,
           notes: 1,
           amountCents: 1,
@@ -309,21 +334,33 @@ export class IncomeService {
       }
       const amountCents = Math.round(Number(raw.toFixed(2)) * 100);
 
+      const date = body.date ? new Date(body.date) : new Date();
+      if (!Number.isFinite(date.getTime())) throw new BadRequestException('Date must be a valid date');
+      // One-off money: dated today or before = received; dated ahead (or "expected" from older app
+      // versions) = still to come, confirmed later like a payday
+      const pending = body.source === IncomeSource.estimate || dateToDayKey(date) > todayKey();
+
       const income = new this.incomeModel({
         name: body.name,
         amountCents,
-        date: body.date ? new Date(body.date) : new Date(),
-        source: body.source ?? 'manual',
+        date,
+        source: IncomeSource.manual,
         incomeType: body.incomeType ?? IncomeType.tfn,
         tags: body.tags ?? [],
         files: [],
-        notes: body.notes ?? null,
+        notes: body.notes?.trim() || null,
+        status: pending ? IncomeStatus.pending : IncomeStatus.confirmed,
 
         addedBy: new Types.ObjectId(user._id),
         updatedBy: new Types.ObjectId(user._id),
       });
 
       await income.save({ session });
+
+      if (pending) {
+        await session.commitTransaction();
+        return income;
+      }
 
       // user analytics: income added
       await this.userIncomeAnalyticsService.onIncomeAdd(
@@ -360,6 +397,39 @@ export class IncomeService {
       }).session(session);
 
       if (!income) throw new BadRequestException('Invalid request');
+
+      if (income.status === IncomeStatus.pending || income.status === IncomeStatus.ignored) {
+        // Not received: nothing in analytics to fix. Older app versions mark it received by
+        // switching source to manual; the new app uses confirm.
+        const confirming = income.status === IncomeStatus.pending && body.source === IncomeSource.manual;
+        if (body.name != null) income.name = body.name;
+        if (body.amount != null) income.amountCents = toCents(body.amount);
+        if (body.date != null) {
+          const d = new Date(body.date);
+          if (!Number.isFinite(d.getTime())) throw new BadRequestException('Date must be a valid date');
+          income.date = d;
+        }
+        if (body.notes !== undefined) income.notes = (body.notes as any)?.trim?.() || null;
+        if (body.tags != null) income.tags = body.tags;
+        income.updatedBy = new Types.ObjectId(user._id);
+        if (confirming) {
+          income.status = IncomeStatus.confirmed;
+          income.source = IncomeSource.manual;
+        }
+        await income.save({ session });
+        if (confirming) {
+          await this.userIncomeAnalyticsService.onIncomeAdd(
+            { userId: income.addedBy, amountCents: income.amountCents, date: income.date, tags: income.tags ?? [], source: income.source },
+            session,
+          );
+        }
+        await session.commitTransaction();
+        return income;
+      }
+
+      // received income can't be turned back into "expected" from here
+      delete (body as any).source;
+      delete (body as any).status;
 
       // Mongoose fills in the schema default at hydration time even when the raw
       // stored doc predates a field entirely (both `incomeType` and `source` have
@@ -473,6 +543,12 @@ export class IncomeService {
 
       // actually delete the income
       await income.deleteOne({ session });
+
+      if (income.status === IncomeStatus.pending || income.status === IncomeStatus.ignored) {
+        // never counted, nothing to take back out
+        await session.commitTransaction();
+        return { deleted: true, id: incomeId };
+      }
 
       // user analytics: reverse this income
       await this.userIncomeAnalyticsService.onIncomeDelete(
