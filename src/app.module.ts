@@ -30,6 +30,7 @@ import { SettlementModule } from './modules/settlement/settlement.module';
 import { GemeniModule } from './modules/gemeni/gemeni.module';
 import { DeepseekModule } from './modules/deepseek/deepseek.module';
 import { PlansModule } from './modules/plans/plans.module';
+import { GoalsModule } from './modules/goals/goals.module';
 
 @Module({
 	imports: [
@@ -59,6 +60,7 @@ import { PlansModule } from './modules/plans/plans.module';
 		GemeniModule,
 		DeepseekModule,
 		PlansModule,
+		GoalsModule,
 		LegalModule,
 		// TEST ONLY: dummy-account sign-in, loaded only by `yarn start:test` on the ozsave-test database
 		...(testLoginEnabled() ? [TestLoginModule] : []),

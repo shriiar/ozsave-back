@@ -244,6 +244,7 @@ async getProfile(user: IFullUser) {
 			// What's only theirs
 			await model('Income')?.deleteMany({ addedBy: myId }, { session });
 			await model('Pay')?.deleteMany({ user: myId }, { session });
+			await model('Goal')?.deleteMany({ user: myId }, { session });
 			await model('Cost')?.deleteMany({ house: null, paidBy: myId }, { session });
 			await this.billingModel.deleteMany({ house: null, paidBy: myId }, { session });
 			await model('UserAnalytics')?.deleteMany({ user: myId }, { session });
