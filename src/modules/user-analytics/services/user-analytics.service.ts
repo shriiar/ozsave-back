@@ -559,37 +559,20 @@ export class UserAnalyticsService {
 
     const out: Array<{ title: string; detail?: string; severity: 'good' | 'warn' | 'bad' }> = [];
 
-    const rel = incomeMetrics.reliability.confirmedRatioPct;
-
-    if (rel !== null && rel < 40) {
-      out.push({
-        title: 'Income is mostly unconfirmed',
-        detail: `Only ${rel}% of your income is manual. The rest is estimated (last ${range}).`,
-        severity: 'warn',
-      });
-    }
-
-    if (incomeMetrics.missingManualDays >= 3) {
-      out.push({
-        title: 'Missing manual income logs',
-        detail: `You logged 0 manual income on ${incomeMetrics.missingManualDays} day(s) in the last ${range}.`,
-        severity: 'warn',
-      });
-    }
-
+    // Paydays come by themselves now, so no "log income every day" nudges.
     const cov = incomeMetrics.coverage.confirmedPct;
     if (cov !== null && cov < 80) {
       out.push({
-        title: 'Costs not covered by confirmed income',
-        detail: `Confirmed income covered only ${cov}% of costs in the last ${range}.`,
+        title: 'Spending more than you received',
+        detail: `Money received covered ${cov}% of your spending in the last ${range}.`,
         severity: cov < 50 ? 'bad' : 'warn',
       });
     }
 
     if (!out.length) {
       out.push({
-        title: 'Income tracking looks healthy',
-        detail: `No major income issues detected in the last ${range}.`,
+        title: 'Income looks fine',
+        detail: `What you received covered your spending in the last ${range}.`,
         severity: 'good',
       });
     }
@@ -913,26 +896,6 @@ export class UserAnalyticsService {
 
     const range = ctx?.range ?? '7d';
 
-    const rel = ctx?.incomeMetrics?.reliability?.confirmedRatioPct ?? null;
-    if (rel !== null && rel < 30) {
-      alerts.push({
-        kind: 'income',
-        severity: 'warn',
-        title: `Your income is mostly estimated`,
-        detail: `Only ${rel}% is manual in the last ${range}.`,
-      });
-    }
-
-    const missingManualDays = ctx?.incomeMetrics?.missingManualDays ?? 0;
-    if (missingManualDays >= 5) {
-      alerts.push({
-        kind: 'income',
-        severity: 'warn',
-        title: `No manual income logged on ${missingManualDays} day(s)`,
-        detail: `Last ${range}.`,
-      });
-    }
-
     const top3 = ctx?.categoryInsights?.top3 ?? [];
     const groceries = top3.find((x: any) => String(x?.category ?? '').toLowerCase() === 'groceries');
 
@@ -1052,16 +1015,16 @@ export class UserAnalyticsService {
 
     if (summary.cost > summary.income.manual) {
       insights.push({
-        title: 'Spending exceeded confirmed income',
-        detail: `You spent more than your confirmed income in the last ${range}.`,
+        title: 'You spent more than you received',
+        detail: `Spending was higher than the money that came in over the last ${range}.`,
         severity: 'bad',
       });
     }
 
     if (summary.income.manual === 0 && summary.income.estimate > 0) {
       insights.push({
-        title: 'No manual income logged',
-        detail: `Only estimated income recorded for the last ${range}.`,
+        title: 'No pay confirmed yet',
+        detail: `When your pay lands, tap Received on the Income tab.`,
         severity: 'warn',
       });
     }

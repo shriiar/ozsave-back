@@ -41,14 +41,14 @@ export class PayService implements OnModuleInit {
   /* ------------------------------ pays ------------------------------ */
 
   private view(p: any, today = todayKey()) {
-    const stopped = !!p.endDayKey && p.endDayKey < today;
+    // stopping sets the last payday allowed (today), so any end date means it's stopped
     return {
       _id: p._id,
       name: p.name,
       amount: dollars(p.amountCents),
       frequency: p.frequency,
       notes: p.notes ?? null,
-      stopped,
+      stopped: !!p.endDayKey,
       stoppedOn: p.endDayKey ?? null,
       nextPayday: nextPayday(p, addDays(p.generatedThrough > today ? p.generatedThrough : today, 1)),
       createdAt: p.createdAt,
@@ -105,7 +105,9 @@ export class PayService implements OnModuleInit {
       if (body.frequency != null) pay.frequency = body.frequency;
       pay.anchor = next;
       // paydays before the new one that were never made aren't made now
-      if (pay.generatedThrough < addDays(next, -1)) pay.generatedThrough = addDays(next, -1);
+      // Make paydays from the new next payday on (it can be today, even if today was already looked at).
+      // The unique {pay, payday} index stops a payday being made twice.
+      pay.generatedThrough = addDays(next, -1);
     }
     await pay.save();
     await this.ensureUpToDate(user._id);
@@ -118,7 +120,7 @@ export class PayService implements OnModuleInit {
     const today = todayKey();
     pay.endDayKey = today;
     await pay.save();
-    return this.view(pay.toObject(), addDays(today, 1));
+    return this.view(pay.toObject(), today);
   }
 
   /** Start a stopped pay again from the next payday the person gives */
@@ -127,7 +129,8 @@ export class PayService implements OnModuleInit {
     this.checkNextPayday(nextPaydayKey);
     pay.endDayKey = null;
     pay.anchor = nextPaydayKey;
-    if (pay.generatedThrough < addDays(nextPaydayKey, -1)) pay.generatedThrough = addDays(nextPaydayKey, -1);
+    // From the chosen next payday on, today included; the unique {pay, payday} index stops doubles
+    pay.generatedThrough = addDays(nextPaydayKey, -1);
     await pay.save();
     await this.ensureUpToDate(user._id);
     return this.view(pay.toObject());
