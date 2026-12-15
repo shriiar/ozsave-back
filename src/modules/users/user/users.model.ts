@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import mongoose, { Document } from 'mongoose';
+import { DEFAULT_PLAN, PLAN_IDS } from 'src/modules/plans/plans';
 
 export type UserDocument = User & Document;
 
@@ -66,6 +67,10 @@ export class User {
 		select: false,
 	})
 	pushTokens: { token: string; platform?: string | null; updatedAt: Date }[];
+
+	/** Which plan this person is on (see src/modules/plans/plans.ts). Everyone is on Free for now. */
+	@Prop({ type: String, enum: PLAN_IDS, default: DEFAULT_PLAN })
+	plan: string;
 
 	/** The Profile switch: false stops every push to this person */
 	@Prop({ type: Boolean, default: true })

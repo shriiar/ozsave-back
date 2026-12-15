@@ -1,6 +1,7 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { CostCategory } from 'src/modules/cost/cost.interface';
 import { DeepseekService } from './deepseek.service';
+import { PlansService } from 'src/modules/plans/plans.service';
 import {
     ParsedReceipt,
     ParsedReceiptAdjustment,
@@ -13,36 +14,39 @@ const COST_NAME_MIN = 3;
 const COST_NAME_MAX = 20;
 const COST_AMOUNT_MIN = 0.01;
 
-const DAILY_SCAN_LIMIT = 30;
 const TOTAL_TOLERANCE = 0.02;
 
 const CATEGORIES = Object.values(CostCategory) as string[];
 
 @Injectable()
 export class DeepseekReceiptService {
-    // In-memory per-user daily counter. Resets on restart, which is fine for one server instance.
-    private readonly scansToday = new Map<string, number>();
-
     constructor(
         private readonly deepseekService: DeepseekService,
+        private readonly plansService: PlansService,
     ) { }
 
     async parseReceipt(lines: string[], userId: string): Promise<ParsedReceipt> {
-        this.checkDailyLimit(userId);
+        // Today's allowance comes from the person's plan (Free: 3 a day). A failed scan gives it back.
+        await this.plansService.useReceiptScan(userId);
 
-        const cleanLines = this.stripSensitiveLines(lines);
+        try {
+            const cleanLines = this.stripSensitiveLines(lines);
 
-        const result = await this.deepseekService.chatJson<ReceiptAiResponse>({
-            feature: 'receipt-parse',
-            temperature: 0,
-            maxTokens: 4000,
-            messages: [
-                { role: 'system', content: this.buildPrompt() },
-                { role: 'user', content: cleanLines.join('\n') },
-            ],
-        });
+            const result = await this.deepseekService.chatJson<ReceiptAiResponse>({
+                feature: 'receipt-parse',
+                temperature: 0,
+                maxTokens: 4000,
+                messages: [
+                    { role: 'system', content: this.buildPrompt() },
+                    { role: 'user', content: cleanLines.join('\n') },
+                ],
+            });
 
-        return this.toParsedReceipt(result.data, userId);
+            return this.toParsedReceipt(result.data, userId);
+        } catch (err) {
+            await this.plansService.refundReceiptScan(userId).catch(() => undefined);
+            throw err;
+        }
     }
 
     private buildPrompt(): string {
@@ -129,24 +133,6 @@ Rules:
         };
     }
 
-    private checkDailyLimit(userId: string): void {
-        const today = new Date().toISOString().slice(0, 10);
-        const key = `${userId}:${today}`;
-        const count = this.scansToday.get(key) ?? 0;
-
-        if (count >= DAILY_SCAN_LIMIT) {
-            throw new HttpException(
-                `Daily receipt scan limit (${DAILY_SCAN_LIMIT}) reached. Please add costs manually or try again tomorrow.`,
-                HttpStatus.TOO_MANY_REQUESTS,
-            );
-        }
-
-        // Drop old days so the map does not grow forever.
-        for (const existing of this.scansToday.keys()) {
-            if (!existing.endsWith(today)) this.scansToday.delete(existing);
-        }
-        this.scansToday.set(key, count + 1);
-    }
 
     /** Card numbers and similar never leave our server. */
     private stripSensitiveLines(lines: string[]): string[] {
