@@ -19,7 +19,9 @@ const MS_DAY = 86_400_000;
 const toMs = (key: string) => Date.parse(`${key}T00:00:00.000Z`);
 export const daysBetween = (from: string, to: string) => Math.round((toMs(to) - toMs(from)) / MS_DAY);
 
-/** Spending people can choose to cut back on (rent, groceries, bills and the like aren't) */
+/** Spending people can choose to cut back on (rent, groceries and the like aren't). Only costs people add
+ *  themselves get here: costs a bill made are left out before (bills are counted on their due days, and
+ *  nobody can pay a bill by half), whatever the bill's category. */
 export const FLEXIBLE_CATEGORIES = ['eating_out', 'shopping', 'entertainment', 'travel', 'personal_care', 'subscriptions'];
 
 /** Under this many days of history, the averages are only a rough guess */

@@ -102,6 +102,8 @@ export class CronBillingService {
                         : billing.house,
                 files: billing.files,
                 notes: billing.notes,
+                // So goals know this is a bill, not spending someone could cut back on
+                billing: billing._id,
             });
 
             await cost.save({ session });

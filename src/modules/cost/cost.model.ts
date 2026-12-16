@@ -60,6 +60,11 @@ export class Cost {
     @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'House', required: false, default: null })
     house: Types.ObjectId | null;
 
+    // The bill that made this cost, when a bill's due day made it (null for costs people add). Goals use it
+    // to tell bills apart from everyday spending, even after the bill's name or amount changes.
+    @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'Billing', required: false, default: null })
+    billing: Types.ObjectId | null;
+
     createdAt: Date;
     updatedAt: Date;
 }

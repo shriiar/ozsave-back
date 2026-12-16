@@ -36,7 +36,7 @@ const MAX_FINISHED = 20;
 /** How far ahead a goal can be */
 const MAX_YEARS_AHEAD = 5;
 
-type CostRow = { date: Date; amountCents: number; sharedBy: Types.ObjectId[]; name: string; category: string; paidBy: Types.ObjectId };
+type CostRow = { date: Date; amountCents: number; sharedBy: Types.ObjectId[]; name: string; category: string; paidBy: Types.ObjectId; billing?: Types.ObjectId | null };
 
 @Injectable()
 export class GoalsService {
@@ -247,7 +247,7 @@ export class GoalsService {
                 .lean(),
             this.costModel
                 .find({ sharedBy: me, date: { $gte: dayKeyToDate(readFrom), $lt: dayKeyToDate(addDays(today, 1)) } })
-                .select({ date: 1, amountCents: 1, sharedBy: 1, name: 1, category: 1, paidBy: 1 })
+                .select({ date: 1, amountCents: 1, sharedBy: 1, name: 1, category: 1, paidBy: 1, billing: 1 })
                 .lean<CostRow[]>(),
         ]);
 
@@ -265,9 +265,11 @@ export class GoalsService {
         if (historyFrom < windowStart) historyFrom = windowStart;
         const historyDays = Math.max(0, daysBetween(historyFrom, today));
 
-        // Costs a bill made: same name and amount as one of your bills
-        const billKeys = new Set(bills.map((b: any) => `${String(b.name).trim().toLowerCase()}|${b.amountCents}`));
-        const isFromBill = (c: CostRow) => billKeys.has(`${String(c.name).trim().toLowerCase()}|${c.amountCents}`);
+        // Costs a bill made. Newer ones point at their bill; older ones are told by the name of one of your
+        // bills, whatever the amount (a bill's price changes, its old payments are still bills). Bills are
+        // never everyday spending, so they never show up as something to cut back on.
+        const billNames = new Set(bills.map((b: any) => String(b.name).trim().toLowerCase()));
+        const isFromBill = (c: CostRow) => !!c.billing || billNames.has(String(c.name).trim().toLowerCase());
 
         // Spending pattern: your share of costs, bills left out
         const spendRows: SpendRow[] = costs
