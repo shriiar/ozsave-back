@@ -1,7 +1,7 @@
 // The privacy policy, served as a web page at /api/privacy (App Store Connect and the app link to it).
 // Keep it true to what the app does: when data starts going somewhere new, say so here and update the date.
 
-const UPDATED = '14 December 2026';
+const UPDATED = '17 December 2026';
 
 function escapeHtml(s: string) {
 	return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -55,8 +55,8 @@ We don't sell your information and we don't show ads.</p>
   If you use Sign in with Apple and hide your email, we only get Apple's relay address.</li>
   <li><strong>What you enter:</strong> costs, bills, income, payments between housemates, categories, dates and notes.</li>
   <li><strong>Your house:</strong> which house you're in, its members and your role, plus house join requests.</li>
-  <li><strong>Receipts:</strong> when you scan a receipt, the text is read from the photo on your phone.
-  Only that text is sent to us to turn into items; the photo itself isn't uploaded.</li>
+  <li><strong>Receipts:</strong> when you scan a receipt, it's read and turned into items on your phone.
+  Neither the photo nor its text is sent to us or anyone else; only the cost you save is stored, like any other cost.</li>
   <li><strong>Notifications:</strong> a push token for each phone you're signed in on, and whether notifications are on.</li>
   <li><strong>Technical:</strong> your time zone, and request logs (such as IP address and time) kept for security and fixing problems.</li>
 </ul>
@@ -66,7 +66,6 @@ We don't sell your information and we don't show ads.</p>
 <ul>
   <li>To run the app: sign you in, show your house's costs and bills, work out balances and repeat bills on their due dates.</li>
   <li>To notify you when someone adds or changes something you're part of, when a payment needs confirming, and about house requests.</li>
-  <li>To turn a scanned receipt into items.</li>
   <li>To keep the service secure, prevent abuse and fix bugs.</li>
 </ul>
 
@@ -81,7 +80,6 @@ Your income and your own personal costs and bills are only visible to you.</p>
   <li><strong>MongoDB Atlas</strong> stores the database.</li>
   <li><strong>Apple and Google</strong> verify who you are when you sign in with them.</li>
   <li><strong>Expo</strong> (with Apple's push service) delivers notifications.</li>
-  <li><strong>DeepSeek</strong> receives the text of a receipt you scan, to turn it into items. Your name and email aren't sent.</li>
 </ul>
 <p>These providers may store data outside Australia, including in the United States.
 We may also share information if the law requires it.</p>

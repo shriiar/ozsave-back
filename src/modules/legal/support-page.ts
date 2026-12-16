@@ -59,9 +59,8 @@ The house admin then accepts you. You can also tap Create a house to start your 
 <p>On the Costs tab, tap +. Once you're in a house, choose who paid and who shares it. OzSave works out who owes whom.</p>
 
 <h3>How does receipt scanning work?</h3>
-<p>When you add a cost, tap Scan receipt and take or pick a photo. The text is read on your phone, and only that text
-is sent to an AI service (DeepSeek) to turn it into items. You can check and change everything before saving.
-You can scan up to 3 receipts a day; you can always add costs by hand.</p>
+<p>When you add a cost, tap Scan receipt and take or pick a photo. The receipt is read and turned into items on your phone;
+the photo and its text never leave it. You can check and change everything before saving, and you can always add costs by hand.</p>
 
 <h3>How do I leave a house?</h3>
 <p>Go to Profile, tap your house, then Leave house. If anything is still owed, the app shows what to settle first.</p>
