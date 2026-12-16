@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { estimateSinceCheckpoints, forecastGoals, ForecastInput, freeMoneyBy } from './goal-forecast';
+import { estimateSinceCheckpoints, expectedIncome, forecastGoals, ForecastInput, freeMoneyBy } from './goal-forecast';
 import { paydaysBetween } from '../income/pay-schedule';
 
 // A student: paid $1,800 a fortnight from 18 Dec, $800 rent on the 1st, spends $30 a day ($10 of it eating out)
@@ -11,7 +11,6 @@ const input: ForecastInput = {
     historyDays: 90,
     spendPerDayCents: 3000,
     spendByCategoryPerDayCents: { eating_out: 1000, groceries: 1500, shopping: 500 },
-    otherIncomePerDayCents: 0,
     incomeEvents: pays.map((day) => ({ day, cents: 180000 })),
     billEvents: rentDays.map((day) => ({ day, cents: 80000 })),
 };
@@ -96,9 +95,56 @@ describe('estimate since the person last told us', () => {
         expect(est.get('b')).toBe(20000);
     });
 
-    it('nothing when more went out than came in', () => {
+    it('more out than in comes off, from the soonest goal first, never below $0', () => {
+        // Spent $50 more than came in: comes off goal a (which had $200)
         const est = estimateSinceCheckpoints(goals, () => -5000);
-        expect(est.get('a')).toBe(0);
+        expect(est.get('a')).toBe(-5000);
         expect(est.get('b')).toBe(0);
+        // Spent $500 more: a can only go down to $0; b had nothing to lose
+        const worse = estimateSinceCheckpoints(goals, () => -50000);
+        expect(worse.get('a')).toBe(-20000);
+        expect(worse.get('b')).toBe(0);
+    });
+});
+
+describe('income not received yet', () => {
+    // Today is Wed 16 Dec
+    it('counts income ahead on its own day', () => {
+        const { events, unconfirmed } = expectedIncome([{ day: '2026-12-18', cents: 90000 }], today);
+        expect(events).toEqual([{ day: '2026-12-18', cents: 90000 }]);
+        expect(unconfirmed).toEqual([]);
+    });
+
+    it('a payday that passed without being confirmed still counts, from today, for 7 days', () => {
+        // Paid Fri 11 Dec: 5 days ago
+        const { events, unconfirmed } = expectedIncome([{ day: '2026-12-11', cents: 90000 }], today);
+        expect(events).toEqual([{ day: today, cents: 90000 }]);
+        expect(unconfirmed).toEqual([{ day: '2026-12-11', cents: 90000, counted: true }]);
+    });
+
+    it('stops counting it 7 days after the payday (a pay that late probably is not coming)', () => {
+        const sixDays = expectedIncome([{ day: '2026-12-10', cents: 90000 }], today);
+        expect(sixDays.events).toHaveLength(1);
+        const sevenDays = expectedIncome([{ day: '2026-12-09', cents: 90000 }], today);
+        expect(sevenDays.events).toHaveLength(0);
+        expect(sevenDays.unconfirmed[0].counted).toBe(false);
+    });
+
+    it('not counted if it is from before they last said what they have (it would be in that amount)', () => {
+        // Paid Fri 11 Dec, still unconfirmed; they said "I have $1,000" on Mon 14 Dec
+        const { events, unconfirmed } = expectedIncome([{ day: '2026-12-11', cents: 90000 }], today, '2026-12-14');
+        expect(events).toHaveLength(0);
+        expect(unconfirmed[0].counted).toBe(false);
+        // Paid after they said it: counted
+        expect(expectedIncome([{ day: '2026-12-15', cents: 90000 }], today, '2026-12-14').events).toHaveLength(1);
+    });
+
+    it('confirming it at the same amount leaves the forecast where it was', () => {
+        // Before: $900 unconfirmed, counted today. After: confirmed, so it's in what you have instead.
+        const goal = { id: 'g', targetCents: 400000, deadline: '2027-03-01', savedCents: 100000 };
+        const base = { ...input, incomeEvents: [] as { day: string; cents: number }[] };
+        const before = forecastGoals({ ...base, incomeEvents: expectedIncome([{ day: '2026-12-11', cents: 90000 }], today).events }, [goal]);
+        const after = forecastGoals(base, [{ ...goal, savedCents: 190000 }]);
+        expect(after[0].gapCents).toBe(before[0].gapCents);
     });
 });

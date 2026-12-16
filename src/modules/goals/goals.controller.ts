@@ -38,15 +38,7 @@ export class GoalsController {
         return this.goalsService.editGoal(id, body, user);
     }
 
-    /** "I put $X aside" */
-    @Post(':id/add')
-    @ApiBody({ type: GoalAmountDto })
-    @ResponseMessage('Added')
-    async addMoney(@Param('id') id: string, @Body() body: GoalAmountDto, @CurrentUser() user: IUser) {
-        return this.goalsService.addMoney(id, body, user);
-    }
-
-    /** "I've actually saved $X" */
+    /** "Update what I have": how much they really have for this goal now (replaces the estimate) */
     @Post(':id/saved')
     @ApiBody({ type: GoalAmountDto })
     @ResponseMessage('Updated')

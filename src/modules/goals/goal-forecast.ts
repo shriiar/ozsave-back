@@ -2,9 +2,11 @@
 //
 // Money still to come is worked out day by day from today to each goal's deadline:
 //   + paydays (from the person's pays) and income they've entered for later
-//   + their usual one-off income (average of the last few months, pays not counted)
+//   + paydays that have passed but aren't confirmed yet, for 7 days (they most likely came)
 //   - their share of bills due on those days
-//   - their usual everyday spending (average of the last few months, bills not counted)
+//   - their usual everyday spending (the typical week: see spending-pattern.ts)
+// One-off income (gifts, selling something) is never guessed from the past: only what's entered counts.
+// The forecast leans cautious on purpose: better a pleasant surprise than finding out too late.
 // Goals fill up in deadline order: money goes to the soonest goal until it's covered, then the next.
 // Nothing here ever suggests earning more: when a goal is short we only say by how much, and which
 // flexible spending could cover it.
@@ -20,6 +22,9 @@ export const FLEXIBLE_CATEGORIES = ['eating_out', 'shopping', 'entertainment', '
 /** Under this many days of history, the averages are only a rough guess */
 export const MIN_HISTORY_DAYS = 14;
 
+/** A payday that's passed without being confirmed still counts as coming for this many days */
+export const UNCONFIRMED_GRACE_DAYS = 7;
+
 export type DayAmount = { day: string; cents: number };
 
 export type ForecastInput = {
@@ -31,9 +36,7 @@ export type ForecastInput = {
     spendPerDayCents: number;
     /** The same, per category */
     spendByCategoryPerDayCents: Record<string, number>;
-    /** Usual income that isn't from a pay, per day */
-    otherIncomePerDayCents: number;
-    /** Paydays and income entered for later, from today on */
+    /** Paydays and income entered for later, from today on (see expectedIncome) */
     incomeEvents: DayAmount[];
     /** Your share of bills due, from today on */
     billEvents: DayAmount[];
@@ -76,10 +79,33 @@ function scheduledNet(input: ForecastInput, day: string): { incomeCents: number;
     let billCents = 0;
     for (const e of input.incomeEvents) if (e.day >= input.today && e.day <= day) incomeCents += e.cents;
     for (const e of input.billEvents) if (e.day >= input.today && e.day <= day) billCents += e.cents;
-    // Usual one-off income and everyday spending count from tomorrow (today's is partly done)
-    const days = Math.max(0, daysBetween(input.today, day));
-    incomeCents += Math.round(input.otherIncomePerDayCents * days);
     return { incomeCents, billCents };
+}
+
+/**
+ * Income not received yet, as the forecast counts it. Ahead: counted on its day. Passed but not
+ * confirmed: counted today for UNCONFIRMED_GRACE_DAYS days after its date, then not at all (a pay that
+ * late probably isn't coming). Never counted in what someone has now: only confirmed income is.
+ * `toldOn`: the last day they told us what they have ("Update what I have"). A passed payday on or
+ * before then isn't counted: if it came, it's already in what they said they have.
+ */
+export function expectedIncome<T extends DayAmount>(
+    pending: T[],
+    today: string,
+    toldOn?: string | null,
+): { events: DayAmount[]; unconfirmed: (T & { counted: boolean })[] } {
+    const events: DayAmount[] = [];
+    const unconfirmed: (T & { counted: boolean })[] = [];
+    for (const p of pending) {
+        if (p.day >= today) {
+            events.push({ day: p.day, cents: p.cents });
+            continue;
+        }
+        const counted = daysBetween(p.day, today) < UNCONFIRMED_GRACE_DAYS && !(toldOn && p.day <= toldOn);
+        if (counted) events.push({ day: today, cents: p.cents });
+        unconfirmed.push({ ...p, counted });
+    }
+    return { events, unconfirmed };
 }
 
 /** Free money from today up to and including `day` */
@@ -188,9 +214,10 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
 }
 
 /**
- * The estimate of what's been set aside since each goal was last updated by the person: money that
- * came in minus what was spent since then, shared out in deadline order (a goal never gets more than
- * it still needs). `netSince(day)` is income minus spending after `day`, up to today.
+ * What's changed since each goal was last told what the person has: money that came in minus what
+ * went out since then. More in than out fills goals in deadline order (a goal never gets more than it
+ * still needs). More out than in comes off too, from the soonest goal first, never below $0: after a
+ * bad week the bar goes down. `netSince(day)` is income minus spending after `day`, up to today.
  */
 export function estimateSinceCheckpoints(
     goals: (GoalInput & { confirmedCents: number; checkpoint: string })[],
@@ -200,7 +227,8 @@ export function estimateSinceCheckpoints(
     let taken = 0;
     for (const g of sortGoals(goals)) {
         const room = Math.max(0, g.targetCents - g.confirmedCents);
-        const est = Math.max(0, Math.min(room, netSince(g.checkpoint) - taken));
+        const left = netSince(g.checkpoint) - taken;
+        const est = (left >= 0 ? Math.min(room, left) : Math.max(-g.confirmedCents, left)) || 0; // no -0
         out.set(g.id, est);
         taken += est;
     }

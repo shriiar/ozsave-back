@@ -1,8 +1,9 @@
 // Savings goals: adding, changing and reading them with their forecast.
 // The maths lives in ../goal-forecast.ts; this file gathers the person's numbers for it:
-//   - pays (paydays ahead) and income entered for later
+//   - pays (paydays ahead), income entered for later, and paydays waiting to be confirmed (7 days)
 //   - their share of bills due before the deadlines
-//   - their usual spending and one-off income over the last 90 days
+//   - their spending pattern: the typical week of the last 12 (spending-pattern.ts)
+// One-off income is never guessed from the past.
 // Everything is the person's own: their share of costs (as the Costs page shows "your share"),
 // income they added, bills they share in.
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
@@ -13,14 +14,8 @@ import { IUser } from 'src/modules/users/user/users.interface';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { Goal } from '../goal.model';
 import { AddGoalDto, EditGoalDto, GoalAmountDto } from '../goal.validation';
-import {
-    DayAmount,
-    estimateSinceCheckpoints,
-    forecastGoals,
-    ForecastInput,
-    MIN_HISTORY_DAYS,
-    daysBetween,
-} from '../goal-forecast';
+import { DayAmount, estimateSinceCheckpoints, expectedIncome, forecastGoals, ForecastInput, daysBetween } from '../goal-forecast';
+import { PATTERN_WEEKS, spendingPattern, SpendRow } from '../spending-pattern';
 import { Income, IncomeStatus } from 'src/modules/income/income.model';
 import { Pay } from 'src/modules/income/pay.model';
 import { addDays, dateToDayKey, dayKeyToDate, isDayKey, paydaysBetween, todayKey } from 'src/modules/income/pay-schedule';
@@ -30,10 +25,10 @@ import { BillingFrequency } from 'src/modules/billing/billing.interface';
 const cents = (amount: number) => Math.round(Number(Number(amount).toFixed(2)) * 100);
 const dollars = (c: number) => Number(((c ?? 0) / 100).toFixed(2));
 
-/** Days of history the usual spending and income come from */
-const HISTORY_DAYS = 90;
-/** Averages never divide by less than this, so a first big shop doesn't look like a habit */
-const MIN_DIVISOR_DAYS = 7;
+/** Days of history the spending pattern comes from: its 12 weeks */
+const HISTORY_DAYS = 7 * PATTERN_WEEKS;
+/** Unconfirmed paydays older than this aren't mentioned any more */
+const UNCONFIRMED_SHOWN_DAYS = 30;
 const MAX_GOALS = 10;
 /** How far ahead a goal can be */
 const MAX_YEARS_AHEAD = 5;
@@ -95,17 +90,11 @@ export class GoalsService {
         return this.getOne(id, user);
     }
 
-    /** "I put $200 aside": on top of what it shows now (estimate included), then counting starts again */
-    async addMoney(id: string, body: GoalAmountDto, user: IUser) {
-        const shown = await this.getOne(id, user);
-        const goal = await this.mine(id, user);
-        goal.confirmedCents = cents(shown.saved) + cents(body.amount);
-        goal.checkpoint = todayKey();
-        await goal.save();
-        return this.getOne(id, user);
-    }
-
-    /** "I've actually saved $X": replaces the estimate */
+    /**
+     * "Update what I have": the person says how much they really have for this goal now. It replaces
+     * the estimate and becomes the new starting point; money in and out after today is counted on top.
+     * (There's no "add money": the app works that out from income, bills and costs.)
+     */
     async setSaved(id: string, body: GoalAmountDto, user: IUser) {
         const goal = await this.mine(id, user);
         goal.confirmedCents = cents(body.amount);
@@ -149,10 +138,14 @@ export class GoalsService {
             // Bills you share in (ended ones too: their past costs still need telling apart from spending)
             this.billingModel.find({ sharedBy: me }).lean(),
             this.payModel.find({ user: me }).lean(),
-            // Not received yet: entered for later, or waiting to be confirmed (they most likely came)
+            // Not received yet: entered for later, or waiting to be confirmed
             this.incomeModel
-                .find({ addedBy: me, status: IncomeStatus.pending, date: { $lt: dayKeyToDate(addDays(horizon, 1)) } })
-                .select({ date: 1, amountCents: 1 })
+                .find({
+                    addedBy: me,
+                    status: IncomeStatus.pending,
+                    date: { $gte: dayKeyToDate(addDays(today, -UNCONFIRMED_SHOWN_DAYS)), $lt: dayKeyToDate(addDays(horizon, 1)) },
+                })
+                .select({ date: 1, amountCents: 1, name: 1 })
                 .lean(),
             this.incomeModel
                 .find({ addedBy: me, status: IncomeStatus.confirmed, date: { $gte: dayKeyToDate(readFrom), $lt: dayKeyToDate(addDays(today, 1)) } })
@@ -167,8 +160,8 @@ export class GoalsService {
         const shareOf = (c: { amountCents: number; sharedBy: any[] }) =>
             Math.round(c.amountCents / Math.max(1, (c.sharedBy ?? []).length));
 
-        // The averages start at whichever came first: joining, or the oldest cost or income entered
-        // (people often add older costs when they start), never more than 90 days back
+        // History starts at whichever came first: joining, or the oldest cost or income entered
+        // (people often add older costs when they start), never more than 12 weeks back
         const joined = (user as any).createdAt ? dateToDayKey((user as any).createdAt) : windowStart;
         let historyFrom = joined;
         for (const r of [...costs, ...pastIncome]) {
@@ -177,33 +170,24 @@ export class GoalsService {
         }
         if (historyFrom < windowStart) historyFrom = windowStart;
         const historyDays = Math.max(0, daysBetween(historyFrom, today));
-        const divisor = Math.max(MIN_DIVISOR_DAYS, historyDays);
 
         // Costs a bill made: same name and amount as one of your bills
         const billKeys = new Set(bills.map((b: any) => `${String(b.name).trim().toLowerCase()}|${b.amountCents}`));
         const isFromBill = (c: CostRow) => billKeys.has(`${String(c.name).trim().toLowerCase()}|${c.amountCents}`);
 
-        // Usual spending and one-off income (history window only)
-        let spendCents = 0;
-        const byCategory: Record<string, number> = {};
-        for (const c of costs) {
-            const day = dateToDayKey(c.date);
-            if (day < historyFrom || day >= today || isFromBill(c)) continue;
-            const share = shareOf(c);
-            spendCents += share;
-            byCategory[c.category] = (byCategory[c.category] ?? 0) + share;
-        }
-        let otherIncomeCents = 0;
-        for (const i of pastIncome) {
-            const day = dateToDayKey(i.date);
-            if (day < historyFrom || day >= today || i.pay) continue;
-            otherIncomeCents += i.amountCents;
-        }
-        const spendByCategoryPerDayCents: Record<string, number> = {};
-        for (const [k, v] of Object.entries(byCategory)) spendByCategoryPerDayCents[k] = v / divisor;
+        // Spending pattern: your share of costs, bills left out
+        const spendRows: SpendRow[] = costs
+            .filter((c) => !isFromBill(c))
+            .map((c) => ({ day: dateToDayKey(c.date), cents: shareOf(c), category: c.category }));
+        const pattern = spendingPattern(spendRows, today, historyFrom);
 
-        // Money ahead
-        const incomeEvents: DayAmount[] = futureIncome.map((i) => ({ day: dateToDayKey(i.date), cents: i.amountCents }));
+        // Money ahead: income not received yet (passed-but-unconfirmed paydays count for 7 days), then
+        // paydays the pays will make
+        const pending = futureIncome.map((i: any) => ({ id: String(i._id), name: i.name ?? null, day: dateToDayKey(i.date), cents: i.amountCents }));
+        // A passed payday from before the last "Update what I have" is already in what they said they have
+        const toldOn = goals.reduce<string | null>((m, g) => (!m || g.checkpoint > m ? g.checkpoint : m), null);
+        const expected = expectedIncome(pending, today, toldOn);
+        const incomeEvents: DayAmount[] = expected.events;
         for (const p of pays) {
             const from = addDays(p.generatedThrough, 1);
             for (const day of paydaysBetween(p, from > today ? from : today, horizon)) incomeEvents.push({ day, cents: p.amountCents });
@@ -220,9 +204,8 @@ export class GoalsService {
         const input: ForecastInput = {
             today,
             historyDays,
-            spendPerDayCents: spendCents / divisor,
-            spendByCategoryPerDayCents,
-            otherIncomePerDayCents: otherIncomeCents / divisor,
+            spendPerDayCents: pattern.perDayCents,
+            spendByCategoryPerDayCents: pattern.byCategoryPerDayCents,
             incomeEvents,
             billEvents,
         };
@@ -258,7 +241,7 @@ export class GoalsService {
                     icon: doc.icon ?? null,
                     target: dollars(g.targetCents),
                     deadline: g.deadline,
-                    saved: dollars(Math.min(g.savedCents, g.targetCents)),
+                    saved: dollars(Math.max(0, Math.min(g.savedCents, g.targetCents))),
                     savedConfirmed: dollars(g.confirmedCents),
                     savedEstimated: dollars(estimates.get(g.id) ?? 0),
                     checkpoint: g.checkpoint,
@@ -281,10 +264,21 @@ export class GoalsService {
             summary: {
                 /** Everyday spending a week that keeps every goal on course */
                 weeklyAllowance: open.length ? Math.min(...open.map((g) => g.weeklyAllowance)) : null,
-                usualWeeklySpend: dollars(input.spendPerDayCents * 7),
+                usualWeeklySpend: dollars(pattern.weeklyCents),
+                /** Usual spending outside bills: the typical week of the last 12 */
+                spending: {
+                    weekly: dollars(pattern.weeklyCents),
+                    fortnightly: dollars(pattern.fortnightlyCents),
+                    monthly: dollars(pattern.monthlyCents),
+                    weeksUsed: pattern.weeksUsed,
+                },
+                /** Paydays that passed without being confirmed; `counted` while still in the forecast (7 days) */
+                unconfirmedIncome: expected.unconfirmed
+                    .sort((a, b) => b.day.localeCompare(a.day))
+                    .map((u) => ({ _id: u.id, name: u.name, date: u.day, amount: dollars(u.cents), counted: u.counted })),
                 historyDays,
                 /** Under two weeks of history the numbers are a rough guess */
-                confidence: historyDays < MIN_HISTORY_DAYS ? 'low' : 'normal',
+                confidence: pattern.confidence,
             },
         };
     }

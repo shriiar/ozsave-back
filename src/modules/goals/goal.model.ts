@@ -1,11 +1,11 @@
 // A savings goal: "save $2,000 for a MacBook by 1 March". Only ever the person's own.
 //
-// How much is set aside comes from two places:
-//   - confirmedCents: what the person told us (added money, or "I've actually saved $X")
-//   - an estimate on top: what came in minus what went out since they last told us (checkpoint),
-//     worked out when the goals are read and never stored
-// Each time they add money or correct the amount, the checkpoint moves to that day, so nothing is
-// counted twice.
+// What someone has for it now (the bar) comes from two places:
+//   - confirmedCents: what they told us, when adding the goal or with "Update what I have"
+//   - on top: confirmed income minus bills and costs since then (checkpoint), worked out when the
+//     goals are read and never stored. Income only counts here once it's confirmed as received.
+// "Update what I have" moves the checkpoint to that day, so nothing is counted twice. There's no
+// "add money": the app works it out from income, bills and costs.
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import mongoose, { Document, Types } from 'mongoose';
 
@@ -26,7 +26,7 @@ export class Goal {
     @Prop({ type: String, required: true })
     deadline: string;
 
-    /** Set aside, as the person last told us */
+    /** What they have for it, as they last told us */
     @Prop({ type: Number, required: true, min: 0, default: 0 })
     confirmedCents: number;
 
