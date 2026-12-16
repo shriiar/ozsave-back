@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { estimateSinceCheckpoints, expectedIncome, forecastGoals, ForecastInput, freeMoneyBy } from './goal-forecast';
+import { estimateSinceCheckpoints, expectedIncome, forecastGoals, ForecastInput, freeMoneyBy, gainSince } from './goal-forecast';
 import { paydaysBetween } from '../income/pay-schedule';
 
 // A student: paid $1,800 a fortnight from 18 Dec, $800 rent on the 1st, spends $30 a day ($10 of it eating out)
@@ -25,7 +25,9 @@ describe('goal forecast', () => {
     it('is on track when the money is there with room to spare, and says when', () => {
         const [f] = forecastGoals(input, [macbook]);
         expect(f.state).toBe('on_track');
-        expect(f.reachDate).toBe('2027-01-01');
+        // There's $2,320 free on 1 Jan (payday), but spending takes it under $2,000 before the next pay:
+        // ready from 15 Jan, when it stays there
+        expect(f.reachDate).toBe('2027-01-15');
         expect(f.projectedCents).toBe(200000);
         expect(f.gapCents).toBe(0);
     });
@@ -57,7 +59,7 @@ describe('goal forecast', () => {
         expect(out[0].state).toBe('short');
         expect(out[0].projectedCents).toBe(200000 + 153000);
         expect(mac.state).toBe('on_track');
-        expect(mac.reachDate).toBe('2027-01-15');
+        expect(mac.reachDate).toBe('2027-01-29');
     });
 
     it("a goal due sooner that falls short only holds back what it gets by its date (then it stops)", () => {
@@ -123,9 +125,9 @@ describe('goal forecast', () => {
 
 describe('what each goal has now (since "Update what I have")', () => {
     const TODAY = '2026-12-16';
-    // Income on given days; netBetween(from, to) = money after `from`, up to and including `to`
-    const money = (days: Record<string, number>) => (from: string, to: string) =>
-        Object.entries(days).reduce((sum, [d, c]) => (d > from && d <= to ? sum + c : sum), 0);
+    // Money in (+) and out (−) on given days, as goals see it (gainSince)
+    const money = (days: Record<string, number>) => (from: string, to: string, fromAt: number | null) =>
+        gainSince(Object.entries(days).map(([day, cents]) => ({ day, at: null, cents })), from, to, fromAt);
     const goals = [
         { id: 'a', targetCents: 100000, deadline: '2027-01-10', savedCents: 0, confirmedCents: 20000, checkpoint: '2026-12-01' },
         { id: 'b', targetCents: 100000, deadline: '2027-02-10', savedCents: 0, confirmedCents: 0, checkpoint: '2026-12-01' },
@@ -153,15 +155,34 @@ describe('what each goal has now (since "Update what I have")', () => {
         expect(est.get('b')).toBe(100000);
     });
 
-    it('more out than in comes off, from the soonest goal first, never below $0', () => {
-        // Spent $50 more than came in: comes off goal a (which had $200)
-        const est = estimateSinceCheckpoints(goals, () => -5000, TODAY);
-        expect(est.get('a')).toBe(-5000);
+    it('money already in a goal is never taken back when more goes out than comes in', () => {
+        // Rent and groceries went out, nothing came in: a keeps the $200 it had, b stays at $0
+        const est = estimateSinceCheckpoints(goals, money({ '2026-12-05': -50000 }), TODAY);
+        expect(est.get('a')).toBe(0);
         expect(est.get('b')).toBe(0);
-        // Spent $500 more: a can only go down to $0; b had nothing to lose
-        const worse = estimateSinceCheckpoints(goals, () => -50000, TODAY);
-        expect(worse.get('a')).toBe(-20000);
-        expect(worse.get('b')).toBe(0);
+    });
+
+    it('a bad week only slows down what gets added next', () => {
+        // $500 out on 3 Dec, then $800 in on 10 Dec: only the $300 above where it started is new money
+        const est = estimateSinceCheckpoints(goals, money({ '2026-12-03': -50000, '2026-12-10': 80000 }), TODAY);
+        expect(est.get('a')! + est.get('b')!).toBe(30000);
+        // $800 in, then $500 out: the $800 was in the goals by then and stays
+        const kept = estimateSinceCheckpoints(goals, money({ '2026-12-03': 80000, '2026-12-10': -50000 }), TODAY);
+        expect(kept.get('a')! + kept.get('b')!).toBe(80000);
+    });
+
+    it('pay confirmed later on the same day as "Update what I have" still counts', () => {
+        const at = Date.parse('2026-12-16T01:00:00Z'); // they said what they have in the morning
+        const flows = [
+            { day: TODAY, at: Date.parse('2026-12-16T00:30:00Z'), cents: -2000 }, // before: already in what they said
+            { day: TODAY, at: Date.parse('2026-12-16T05:00:00Z'), cents: 48000 }, // pay confirmed in the afternoon
+        ];
+        const g = [{ id: 'g', targetCents: 100000, deadline: '2027-01-20', savedCents: 0, confirmedCents: 0, checkpoint: TODAY, checkpointAt: new Date(at) }];
+        const est = estimateSinceCheckpoints(g, (f, t, fa) => gainSince(flows, f, t, fa), TODAY);
+        expect(est.get('g')).toBe(48000);
+        // A goal from before this change (no time saved) leaves that day out, as before
+        const old = estimateSinceCheckpoints([{ ...g[0], checkpointAt: null }], (f, t, fa) => gainSince(flows, f, t, fa), TODAY);
+        expect(old.get('g')).toBe(0);
     });
 
     it('a goal stops collecting on its date: money after that goes to the goals still going', () => {
@@ -184,9 +205,9 @@ describe('what each goal has now (since "Update what I have")', () => {
         expect(est.get('a')).toBe(50000);
         expect(est.get('b')).toBe(0); // keeps its $200
         expect(est.get('c')).toBe(0); // keeps its $150
-        // b and c's stretch ran $80 at a loss: comes off once (b, the sooner), not from both
+        // b and c's stretch ran $80 at a loss: nothing comes off either (money in a goal stays there)
         const lossy = estimateSinceCheckpoints(mixed, money({ '2026-11-25': 50000, '2026-12-12': -8000 }), TODAY);
-        expect(lossy.get('b')).toBe(-8000);
+        expect(lossy.get('b')).toBe(0);
         expect(lossy.get('c')).toBe(0);
     });
 
@@ -198,6 +219,79 @@ describe('what each goal has now (since "Update what I have")', () => {
         expect(est.get('a')! + est.get('b')!).toBeLessThanOrEqual(60000); // never more than came in
         expect(est.get('b')).toBeGreaterThan(0); // b gets its pace out of the shared $300
         expect(est.get('a')).toBeGreaterThan(est.get('b')!); // a, the sooner, gets the most
+    });
+});
+
+describe('what the card says', () => {
+    // Weekly pay of $500 on Thursdays, rent $250 every Monday, $20 a day spending: $110 a week spare
+    const T = '2026-12-17'; // a Thursday
+    const days = (from: string, n: number, step: number) => Array.from({ length: n }, (_, i) => addDaysLocal(from, i * step));
+    function addDaysLocal(k: string, n: number) {
+        return new Date(Date.parse(k + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+    }
+    const weekly: ForecastInput = {
+        today: T,
+        historyDays: 90,
+        spendPerDayCents: 2000,
+        spendByCategoryPerDayCents: { eating_out: 1000, groceries: 1000 },
+        incomeEvents: days(T, 120, 7).map((day) => ({ day, cents: 50000 })),
+        billEvents: days('2026-12-21', 120, 7).map((day) => ({ day, cents: 25000 })),
+    };
+
+    it('"ready by" is a day the money stays there, not a payday before rent takes it back', () => {
+        // Today's pay makes $500 free today, but Monday's rent and the week's spending take most of it
+        const [f] = forecastGoals(weekly, [{ id: 'g', targetCents: 30000, deadline: '2027-03-01', savedCents: 0 }]);
+        expect(f.reachDate).not.toBe(T);
+        expect(freeMoneyBy(weekly, f.reachDate!)).toBeGreaterThanOrEqual(30000);
+        for (let d = f.reachDate!; d <= '2027-03-01'; d = addDaysLocal(d, 1)) expect(freeMoneyBy(weekly, d)).toBeGreaterThanOrEqual(30000);
+    });
+
+    it('a short goal is never short by more than the goal itself, even with no pay coming', () => {
+        const noPay = { ...weekly, incomeEvents: [] };
+        const [f] = forecastGoals(noPay, [{ id: 'g', targetCents: 65000, deadline: '2027-02-20', savedCents: 20000 }]);
+        expect(f.state).toBe('short');
+        expect(f.gapCents).toBe(45000);
+        expect(f.projectedCents + f.gapCents).toBe(65000);
+        expect(f.moveTo).toBeNull(); // no date fixes it, so none is offered
+    });
+
+    it('"Move the date" is a date that works, and never makes another goal short', () => {
+        const goals = [
+            { id: 'trip', targetCents: 150000, deadline: '2027-01-20', savedCents: 0, createdAt: '2026-12-01' },
+            { id: 'fest', targetCents: 30000, deadline: '2027-02-20', savedCents: 0, createdAt: '2026-12-02' },
+        ];
+        const out = forecastGoals(weekly, goals);
+        const trip = out.find((f) => f.id === 'trip')!;
+        expect(trip.state).toBe('short');
+        expect(trip.moveTo).not.toBeNull();
+        expect(trip.moveTo! > '2027-01-20').toBe(true);
+        const after = forecastGoals(weekly, goals.map((g) => (g.id === 'trip' ? { ...g, deadline: trip.moveTo! } : g)));
+        expect(after.every((f) => f.state !== 'short')).toBe(true);
+    });
+
+    it('put aside each pay: what is left over the paydays before its date', () => {
+        // Paydays 17 Dec … 11 Feb: 9 of them; $360 left to find → $40 a pay
+        const [f] = forecastGoals(weekly, [{ id: 'g', targetCents: 40000, deadline: '2027-02-11', savedCents: 4000 }]);
+        expect(f.paysLeft).toBe(9);
+        expect(f.perPayCents).toBe(4000);
+        // No payday before the date: no amount to suggest
+        const [soon] = forecastGoals(weekly, [{ id: 's', targetCents: 10000, deadline: '2026-12-19', savedCents: 9000 }]);
+        expect(soon.paysLeft).toBe(1); // today's
+        const [none] = forecastGoals({ ...weekly, incomeEvents: [] }, [{ id: 'n', targetCents: 10000, deadline: '2026-12-19', savedCents: 9000 }]);
+        expect(none.perPayCents).toBeNull();
+    });
+});
+
+describe('gainSince', () => {
+    const flows = [
+        { day: '2026-12-02', at: null, cents: 30000 },
+        { day: '2026-12-05', at: null, cents: -50000 },
+        { day: '2026-12-09', at: null, cents: 40000 },
+    ];
+    it('is the most the money has added up to since then, never below $0', () => {
+        expect(gainSince(flows, '2026-12-01', '2026-12-16', null)).toBe(30000);
+        expect(gainSince(flows, '2026-12-03', '2026-12-16', null)).toBe(0);
+        expect(gainSince(flows, '2026-12-05', '2026-12-16', null)).toBe(40000);
     });
 });
 
@@ -235,9 +329,9 @@ describe('income not received yet', () => {
 
     it('confirming it at the same amount leaves the forecast where it was', () => {
         // Before: $900 unconfirmed, counted today. After: confirmed, so it's in what you have instead.
-        const goal = { id: 'g', targetCents: 400000, deadline: '2027-03-01', savedCents: 100000 };
-        const base = { ...input, incomeEvents: [] as { day: string; cents: number }[] };
-        const before = forecastGoals({ ...base, incomeEvents: expectedIncome([{ day: '2026-12-11', cents: 90000 }], today).events }, [goal]);
+        const goal = { id: 'g', targetCents: 400000, deadline: '2027-01-15', savedCents: 100000 };
+        const base = input;
+        const before = forecastGoals({ ...base, incomeEvents: [...base.incomeEvents, ...expectedIncome([{ day: '2026-12-11', cents: 90000 }], today).events] }, [goal]);
         const after = forecastGoals(base, [{ ...goal, savedCents: 190000 }]);
         expect(after[0].gapCents).toBe(before[0].gapCents);
     });

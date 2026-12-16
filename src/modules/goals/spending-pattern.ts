@@ -3,7 +3,9 @@
 //
 // It's the TYPICAL week, not the average: the last (up to) 12 full weeks are added up week by week
 // and the middle one is taken, so one big buy (a laptop, a trip) doesn't make every week look like that.
-// Fewer than 2 full weeks of history: a plain daily average instead, marked as a rough estimate.
+// Weeks with nothing logged are skipped: people don't log every week, and an empty week almost always
+// means "didn't log", not "spent nothing" (counting them made usual spending $0 for patchy loggers).
+// Fewer than 2 full weeks of history, or fewer than 2 weeks with anything logged: a rough estimate.
 //
 // Only the person's share of costs counts, and costs made by bills are left out before they get here
 // (bills are counted on their own, on the days they're due).
@@ -36,7 +38,7 @@ export type SpendingPattern = {
     perDayCents: number;
     /** Per category, adding up to the typical week (shares of it, from the weeks looked at) */
     byCategoryPerDayCents: Record<string, number>;
-    /** Full weeks the typical week was picked from (0 when it's a daily average) */
+    /** Weeks with spending logged that the typical week was picked from (0 when it's a daily average) */
     weeksUsed: number;
     confidence: 'low' | 'normal';
 };
@@ -56,7 +58,8 @@ function median(values: number[]): number {
 export function spendingPattern(rows: SpendRow[], today: string, historyFrom: string): SpendingPattern {
     const historyDays = Math.max(0, daysBetween(historyFrom, today));
     const weeksUsed = Math.min(PATTERN_WEEKS, Math.floor(historyDays / 7));
-    const confidence = historyDays < MIN_PATTERN_DAYS ? 'low' : 'normal';
+    let confidence: 'low' | 'normal' = historyDays < MIN_PATTERN_DAYS ? 'low' : 'normal';
+    let logged = 0;
 
     let weeklyCents: number;
     const byCategory: Record<string, number> = {};
@@ -71,7 +74,10 @@ export function spendingPattern(rows: SpendRow[], today: string, historyFrom: st
             weeks[w] += r.cents;
             byCategory[r.category] = (byCategory[r.category] ?? 0) + r.cents;
         }
-        weeklyCents = median(weeks);
+        const withSpending = weeks.filter((w) => w > 0);
+        logged = withSpending.length;
+        weeklyCents = median(withSpending);
+        if (logged < 2) confidence = 'low';
     } else {
         let total = 0;
         for (const r of rows) {
@@ -95,7 +101,7 @@ export function spendingPattern(rows: SpendRow[], today: string, historyFrom: st
         monthlyCents: Math.round((weeklyCents * 52) / 12),
         perDayCents: weeklyCents / 7,
         byCategoryPerDayCents,
-        weeksUsed: weeksUsed >= 2 ? weeksUsed : 0,
+        weeksUsed: weeksUsed >= 2 ? logged : 0,
         confidence,
     };
 }

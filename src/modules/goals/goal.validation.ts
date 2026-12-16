@@ -52,6 +52,10 @@ export class EditGoalDto {
     @ApiProperty({ required: false })
     @IsOptional() @IsString() @MaxLength(30)
     icon?: string | null;
+
+    @ApiProperty({ required: false, description: 'Reached but not bought yet: stop asking' })
+    @IsOptional() @IsBoolean()
+    notYet?: boolean;
 }
 
 export class GoalAmountDto {

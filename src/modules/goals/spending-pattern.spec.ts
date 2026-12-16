@@ -27,11 +27,18 @@ describe('spending pattern', () => {
         expect(p.weeklyCents).toBe(15000);
     });
 
-    it('weeks with no spending count too', () => {
-        const rows = [inWeek(0, 30000)];
-        const p = spendingPattern(rows, today, addDays(today, -21));
-        expect(p.weeksUsed).toBe(3);
-        expect(p.weeklyCents).toBe(0);
+    it('skips weeks with nothing logged (an empty week means they did not log, not that they spent nothing)', () => {
+        // Logged $300 one week and $100 another, nothing in the other two
+        const p = spendingPattern([inWeek(0, 30000), inWeek(2, 10000)], today, addDays(today, -28));
+        expect(p.weeksUsed).toBe(2);
+        expect(p.weeklyCents).toBe(20000);
+        expect(p.confidence).toBe('normal');
+    });
+
+    it('only one week logged out of many: that week, marked as a rough estimate', () => {
+        const p = spendingPattern([inWeek(1, 30000)], today, addDays(today, -84));
+        expect(p.weeklyCents).toBe(30000);
+        expect(p.confidence).toBe('low');
     });
 
     it('splits the typical week by category, so the parts add up to it', () => {

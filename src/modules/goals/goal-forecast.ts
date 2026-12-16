@@ -13,6 +13,8 @@
 // follow (see estimateSinceCheckpoints): looked at on each goal's date, the two give the same amounts.
 // Nothing here ever suggests earning more: when a goal is short we only say by how much, and which
 // flexible spending could cover it.
+// "Ready by" is a date the money stays there from (not a payday it's there for a moment before rent takes
+// it back), and "Move the date to …" is only offered for a date that works without making another goal short.
 import { addDays } from '../income/pay-schedule';
 
 const MS_DAY = 86_400_000;
@@ -76,6 +78,12 @@ export type GoalForecast = {
     ways: { category: string; weeklyCents: number; savesCents: number }[];
     /** Left after the ways above */
     stillToFindCents: number;
+    /** Short goals: a date to move it to that gets it there without making another goal short (null if none) */
+    moveTo: string | null;
+    /** Put this much aside from each pay (paydays from today to its date) to get there; null if no pay before then */
+    perPayCents: number | null;
+    /** How many paydays that's spread over */
+    paysLeft: number;
 };
 
 /** Money in minus money out, from today up to and including `day`, without everyday spending */
@@ -129,16 +137,80 @@ export function sortGoals<T extends GoalInput>(goals: T[]): T[] {
     );
 }
 
-export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalForecast[] {
-    const out: GoalForecast[] = [];
-    let neededBefore = 0; // what the goals due earlier will take by their own dates
+/** After its date, a suggested date must keep the money there this many days (past the payday peak) */
+const SAFE_DAYS_AFTER = 7;
 
-    for (const g of sortGoals(goals)) {
-        const remaining = Math.max(0, g.targetCents - g.savedCents);
+type Eval = { remaining: number; needed: number; forThis: number; surplus: number; state: GoalState };
+
+/** Free money on each day from today: free[i] is freeMoneyBy(today + i) */
+function freeByDay(input: ForecastInput, days: number): number[] {
+    const inc = new Array<number>(days).fill(0);
+    for (const e of input.incomeEvents) {
+        const i = daysBetween(input.today, e.day);
+        if (i >= 0 && i < days) inc[i] += e.cents;
+    }
+    for (const e of input.billEvents) {
+        const i = daysBetween(input.today, e.day);
+        if (i >= 0 && i < days) inc[i] -= e.cents;
+    }
+    const free = new Array<number>(days);
+    let sum = 0;
+    for (let i = 0; i < days; i++) {
+        sum += inc[i];
+        free[i] = sum - Math.round(input.spendPerDayCents * i);
+    }
+    return free;
+}
+
+export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalForecast[] {
+    const sorted = sortGoals(goals);
+    if (!sorted.length) return [];
+    const lastDeadline = sorted.reduce((m, g) => (g.deadline > m ? g.deadline : m), input.today);
+    const days = Math.max(0, daysBetween(input.today, lastDeadline)) + 365 + SAFE_DAYS_AFTER + 1;
+    const free = freeByDay(input, days);
+    const freeAt = (i: number) => (i < 0 ? 0 : free[Math.min(i, days - 1)]);
+    const minFree = (from: number, to: number) => {
+        let m = Infinity;
+        for (let i = Math.max(0, from); i <= Math.min(to, days - 1); i++) if (free[i] < m) m = free[i];
+        return m;
+    };
+    const cushionFor = (remaining: number) => Math.max(Math.round(remaining * 0.1), Math.round(input.spendPerDayCents * 7));
+
+    // Each goal in deadline order: does the money get there, given what the goals before it take by their dates?
+    const evaluate = (list: GoalInput[]): Map<string, Eval> => {
+        const out = new Map<string, Eval>();
+        let neededBefore = 0;
+        for (const g of sortGoals(list)) {
+            const remaining = Math.max(0, g.targetCents - g.savedCents);
+            const d = daysBetween(input.today, g.deadline);
+            if (remaining === 0 || d < 0) {
+                out.set(g.id, { remaining, needed: neededBefore, forThis: 0, surplus: 0, state: remaining === 0 ? 'reached' : 'past' });
+                continue;
+            }
+            const needed = neededBefore + remaining;
+            const f = freeAt(d);
+            const surplus = f - needed;
+            const forThis = Math.min(remaining, Math.max(0, f - neededBefore));
+            const state: GoalState = surplus < 0 ? 'short' : surplus < cushionFor(remaining) ? 'tight' : 'on_track';
+            out.set(g.id, { remaining, needed, forThis, surplus, state });
+            // It stops collecting on its date: later goals only wait for what it actually gets
+            neededBefore += forThis;
+        }
+        return out;
+    };
+    const now = evaluate(sorted);
+    const horizon = daysBetween(input.today, lastDeadline) + 365;
+
+    // Paydays (any income) from today up to each date
+    const incomeDays = [...new Set(input.incomeEvents.filter((e) => e.day >= input.today).map((e) => e.day))].sort();
+
+    const out: GoalForecast[] = [];
+    for (const g of sorted) {
+        const e = now.get(g.id)!;
         const daysLeft = daysBetween(input.today, g.deadline);
         const base: GoalForecast = {
             id: g.id,
-            state: 'on_track',
+            state: e.state,
             projectedCents: Math.min(g.targetCents, g.savedCents),
             gapCents: 0,
             reachDate: null,
@@ -146,27 +218,25 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
             weeklyAllowanceCents: 0,
             ways: [],
             stillToFindCents: 0,
+            moveTo: null,
+            perPayCents: null,
+            paysLeft: 0,
         };
-
-        if (remaining === 0) {
-            out.push({ ...base, state: 'reached', projectedCents: g.targetCents, reachDate: input.today });
+        if (e.state === 'reached') {
+            out.push({ ...base, projectedCents: g.targetCents, reachDate: input.today });
             continue;
         }
-        if (daysLeft < 0) {
-            out.push({ ...base, state: 'past', gapCents: remaining });
+        if (e.state === 'past') {
+            out.push({ ...base, gapCents: e.remaining });
             continue;
         }
 
-        const needed = neededBefore + remaining;
-        const free = freeMoneyBy(input, g.deadline);
-        const surplus = free - needed;
-        const forThis = Math.min(remaining, Math.max(0, free - neededBefore));
-
-        // The first day the money's there (looking up to a year past the deadline)
+        // Ready by: the first day the money's there and stays there up to its date (after its date: for a week)
         let reachDate: string | null = null;
-        for (let d = 0, day = input.today; d <= daysLeft + 365; d++, day = addDays(day, 1)) {
-            if (freeMoneyBy(input, day) >= needed) {
-                reachDate = day;
+        for (let d = 0; d <= daysLeft + 365 && d <= horizon; d++) {
+            const until = d <= daysLeft ? daysLeft : d + SAFE_DAYS_AFTER;
+            if (freeAt(d) >= e.needed && minFree(d, until) >= e.needed) {
+                reachDate = addDays(input.today, d);
                 break;
             }
         }
@@ -174,16 +244,19 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
         // Everyday spending a week that still lands it: what's left after bills and what earlier goals take
         const { incomeCents, billCents } = scheduledNet(input, g.deadline);
         const spendDays = Math.max(1, daysLeft);
-        const allowance = Math.max(0, Math.floor(((incomeCents - billCents - needed) / spendDays) * 7));
+        const allowance = Math.max(0, Math.floor(((incomeCents - billCents - e.needed) / spendDays) * 7));
 
-        // A cushion of a week's spending (or a tenth of what's left), so "on track" isn't a coin flip
-        const cushion = Math.max(Math.round(remaining * 0.1), Math.round(input.spendPerDayCents * 7));
-        const state: GoalState = surplus < 0 ? 'short' : surplus < cushion ? 'tight' : 'on_track';
+        // Put aside from each pay: what's left to find, over the paydays before its date
+        const paysLeft = incomeDays.filter((d) => d <= g.deadline).length;
+        const perPayCents = paysLeft ? Math.ceil(e.remaining / paysLeft) : null;
 
         let ways: GoalForecast['ways'] = [];
         let stillToFind = 0;
-        if (state === 'short') {
-            const gap = -surplus;
+        let gap = 0;
+        let moveTo: string | null = null;
+        if (e.state === 'short') {
+            // What this goal lacks on its date (never more than the goal itself)
+            gap = e.remaining - e.forThis;
             let covered = 0;
             const candidates = FLEXIBLE_CATEGORIES.map((category) => {
                 const perDay = input.spendByCategoryPerDayCents[category] ?? 0;
@@ -201,86 +274,132 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
                 covered += w.savesCents;
             }
             stillToFind = Math.max(0, gap - covered);
+
+            // A date to move it to: it gets there, the money stays a week, and no other goal ends up short
+            if (reachDate) {
+                for (let d = daysBetween(input.today, reachDate); d <= horizon; d++) {
+                    const day = addDays(input.today, d);
+                    const moved = evaluate(goals.map((x) => (x.id === g.id ? { ...x, deadline: day } : x)));
+                    const me = moved.get(g.id)!;
+                    if (me.state === 'short' || minFree(d, d + SAFE_DAYS_AFTER) < me.needed) continue;
+                    let hurts = false;
+                    for (const [id, m] of moved) if (id !== g.id && m.state === 'short' && now.get(id)!.state !== 'short') hurts = true;
+                    if (hurts) continue;
+                    moveTo = day;
+                    break;
+                }
+            }
         }
 
         out.push({
             ...base,
-            state,
-            projectedCents: g.savedCents + forThis,
-            gapCents: Math.max(0, -surplus),
+            projectedCents: g.savedCents + e.forThis,
+            gapCents: gap,
             reachDate,
             weeklyAllowanceCents: allowance,
             ways,
             stillToFindCents: stillToFind,
+            moveTo,
+            perPayCents,
+            paysLeft,
         });
-        // It stops collecting on its date: later goals only wait for what it actually gets
-        neededBefore += forThis;
     }
     return out;
 }
 
-/** A stretch of days: after `from`, up to and including `to` */
-type Stretch = { from: string; to: string };
+/**
+ * Money that's come in since a moment, as goals see it: the most it has ever added up to since then
+ * (never below $0). Money already in a goal is never taken back: a week of spending more than came in
+ * only means what comes in next makes up for it first, before goals get more.
+ * `flows`: money in (+) and out (−) by day; `at` is when it was entered (ms), for the starting day.
+ * Counts days after `from` up to `to`, plus what was entered on `from` itself after `fromAt`.
+ */
+export function gainSince(flows: { day: string; at: number | null; cents: number }[], from: string, to: string, fromAt: number | null): number {
+    return flowSince(flows, from, to, fromAt).gain;
+}
+
+/** gainSince, and where the money is now (`net`); gain − net is what has to be made up before goals get more */
+export function flowSince(flows: { day: string; at: number | null; cents: number }[], from: string, to: string, fromAt: number | null) {
+    const byDay = new Map<string, number>();
+    for (const f of flows) {
+        if (f.day > to || f.day < from) continue;
+        if (f.day === from && (fromAt == null || f.at == null || f.at <= fromAt)) continue;
+        byDay.set(f.day, (byDay.get(f.day) ?? 0) + f.cents);
+    }
+    let net = 0;
+    let gain = 0;
+    for (const day of [...byDay.keys()].sort()) {
+        net += byDay.get(day)!;
+        if (net > gain) gain = net;
+    }
+    return { gain, net };
+}
+
+/** A stretch of days: after `from` (and what was entered on `from` after `fromAt`), up to and including `to` */
+type Stretch = { from: string; fromAt: number | null; to: string };
 const stretchDays = (s: Stretch) => Math.max(0, daysBetween(s.from, s.to));
+const laterStart = (a: Stretch, b: Stretch): Pick<Stretch, 'from' | 'fromAt'> => {
+    if (a.from !== b.from) return a.from > b.from ? a : b;
+    return (a.fromAt ?? Infinity) >= (b.fromAt ?? Infinity) ? a : b;
+};
 
 /**
- * What each goal has gained or lost since the person last told us what they have for it ("Update what
- * I have"): money in minus money out over its own stretch, from then up to today, or up to its date
+ * What each goal has gained since the person last told us what they have for it ("Update what I have",
+ * or adding it): the money that came in since then, over its own stretch, up to today, or up to its date
  * once that's passed (a goal stops collecting money on its date).
  *
- * Leftover money is shared like this:
+ * Money already in a goal is never taken back: bills and spending only slow down what gets added next
+ * (see gainSince). The bar only goes down if the person changes it.
+ *
+ * It's shared like this:
  *   1. each goal gets what it needs to stay on pace (what's left to find, spread evenly up to its date),
  *      soonest goal first, so a goal due soon is never put at risk for one due later
  *   2. anything spare goes to the soonest goal, then the next, never past what a goal needs
  * So every goal's bar moves, and the soonest one moves fastest.
  *
- * More out than in comes off once, soonest goal first, never below $0: after a bad week the bar goes
- * down. A goal never goes down just because a goal due sooner took the money.
- *
- * Goals' stretches can differ (each has its own "Update what I have" day), so money one goal took only
- * counts against another for the part that came in on days their stretches share (by money, not days:
- * a pay on a shared day counts in full).
- * `netBetween(from, to)`: income minus spending after `from`, up to and including `to`.
+ * Goals' stretches can differ (each has its own "Update what I have" moment), so money one goal took only
+ * counts against another for the part that came in while their stretches overlap.
+ * `gainBetween(from, to, fromAt)`: gainSince over the person's money.
  */
 export function estimateSinceCheckpoints(
-    goals: (GoalInput & { confirmedCents: number; checkpoint: string })[],
-    netBetween: (from: string, to: string) => number,
+    goals: (GoalInput & { confirmedCents: number; checkpoint: string; checkpointAt?: Date | string | null })[],
+    gainBetween: (from: string, to: string, fromAt: number | null) => number,
     today: string,
 ): Map<string, number> {
     const rows = sortGoals(goals).map((g) => {
-        const stretch: Stretch = { from: g.checkpoint, to: g.deadline < today ? g.deadline : today };
-        const net = stretchDays(stretch) ? netBetween(stretch.from, stretch.to) : 0;
+        const fromAt = g.checkpointAt ? new Date(g.checkpointAt).getTime() : null;
+        const stretch: Stretch = { from: g.checkpoint, fromAt, to: g.deadline < today ? g.deadline : today };
+        const live = stretchDays(stretch) > 0 || (fromAt != null && stretch.to === stretch.from);
+        const gain = live ? gainBetween(stretch.from, stretch.to, fromAt) : 0;
         const room = Math.max(0, g.targetCents - g.confirmedCents);
-        // On pace: what's left to find, spread evenly from the checkpoint to the date
+        // On pace: what's left to find, spread evenly from the checkpoint to the date (at least a day's worth)
         const total = daysBetween(g.checkpoint, g.deadline);
-        const due = total <= 0 ? room : Math.round((room * Math.min(stretchDays(stretch), total)) / total);
-        return { id: g.id, stretch, net, room, due, confirmed: g.confirmedCents, est: 0 };
+        const elapsed = Math.max(1, Math.min(stretchDays(stretch), total));
+        const due = total <= 0 ? room : Math.round((room * elapsed) / total);
+        return { id: g.id, stretch, gain, room, due, est: 0 };
     });
 
     type Row = (typeof rows)[number];
-    // How much of o's money (or loss) came on days r's stretch covers too, 0 to 1
+    // How much of o's money came while r's stretch was running too, 0 to 1
     const shared = new Map<string, number>();
     const shareOf = (o: Row, r: Row) => {
         const key = `${o.id}|${r.id}`;
         if (!shared.has(key)) {
-            const from = o.stretch.from > r.stretch.from ? o.stretch.from : r.stretch.from;
+            const start = laterStart(o.stretch, r.stretch);
             const to = o.stretch.to < r.stretch.to ? o.stretch.to : r.stretch.to;
-            const both = o.net && daysBetween(from, to) > 0 ? netBetween(from, to) / o.net : 0;
+            const both = o.gain && to >= start.from ? gainBetween(start.from, to, start.fromAt) / o.gain : 0;
             shared.set(key, Math.min(1, Math.max(0, both)));
         }
         return shared.get(key)!;
     };
-    // Money other goals already took (or lost) that came in this goal's stretch
-    const takenIn = (r: Row, sign: 1 | -1) =>
-        rows.reduce((sum, o) => (o !== r && Math.sign(o.est) === sign ? sum + o.est * shareOf(o, r) : sum), 0);
+    // Money other goals already took that came in this goal's stretch
+    const takenIn = (r: Row) => rows.reduce((sum, o) => (o !== r && o.est > 0 ? sum + o.est * shareOf(o, r) : sum), 0);
 
-    const gaining = rows.filter((r) => r.net > 0);
+    const gaining = rows.filter((r) => r.gain > 0);
     // 1. On pace, soonest first
-    for (const r of gaining) r.est = Math.max(0, Math.min(r.room, r.due, Math.floor(r.net - takenIn(r, 1))));
+    for (const r of gaining) r.est = Math.max(0, Math.min(r.room, r.due, Math.floor(r.gain - takenIn(r))));
     // 2. What's spare, soonest first
-    for (const r of gaining) r.est += Math.max(0, Math.min(r.room - r.est, Math.floor(r.net - r.est - takenIn(r, 1))));
-    // More out than in: once, soonest first, never below $0
-    for (const r of rows.filter((x) => x.net < 0)) r.est = Math.max(-r.confirmed, Math.min(0, Math.ceil(r.net - takenIn(r, -1))));
+    for (const r of gaining) r.est += Math.max(0, Math.min(r.room - r.est, Math.floor(r.gain - r.est - takenIn(r))));
 
-    return new Map(rows.map((r) => [r.id, r.est || 0])); // no -0
+    return new Map(rows.map((r) => [r.id, r.est]));
 }

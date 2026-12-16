@@ -15,7 +15,7 @@ import { IUser } from 'src/modules/users/user/users.interface';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { Goal } from '../goal.model';
 import { AddGoalDto, CloseGoalDto, EditGoalDto, GoalAmountDto, GoalMoreTimeDto } from '../goal.validation';
-import { DayAmount, estimateSinceCheckpoints, expectedIncome, forecastGoals, ForecastInput, daysBetween } from '../goal-forecast';
+import { DayAmount, estimateSinceCheckpoints, expectedIncome, flowSince, forecastGoals, ForecastInput, daysBetween, gainSince } from '../goal-forecast';
 import { PATTERN_WEEKS, spendingPattern, SpendRow } from '../spending-pattern';
 import { Income, IncomeStatus } from 'src/modules/income/income.model';
 import { Pay } from 'src/modules/income/pay.model';
@@ -36,7 +36,7 @@ const MAX_FINISHED = 20;
 /** How far ahead a goal can be */
 const MAX_YEARS_AHEAD = 5;
 
-type CostRow = { date: Date; amountCents: number; sharedBy: Types.ObjectId[]; name: string; category: string; paidBy: Types.ObjectId; billing?: Types.ObjectId | null };
+type CostRow = { date: Date; amountCents: number; sharedBy: Types.ObjectId[]; name: string; category: string; paidBy: Types.ObjectId; billing?: Types.ObjectId | null; createdAt?: Date };
 
 @Injectable()
 export class GoalsService {
@@ -82,6 +82,7 @@ export class GoalsService {
             deadline: body.deadline,
             confirmedCents: cents(body.saved ?? 0),
             checkpoint: todayKey(),
+            checkpointAt: new Date(),
             toldOn: todayKey(),
             icon: body.icon ?? null,
         });
@@ -97,8 +98,12 @@ export class GoalsService {
             goal.deadline = body.deadline;
         }
         if (body.name !== undefined) goal.name = body.name.trim();
-        if (body.target !== undefined) goal.targetCents = cents(body.target);
+        if (body.target !== undefined && cents(body.target) !== goal.targetCents) {
+            goal.targetCents = cents(body.target);
+            goal.notYet = false; // a new amount: ask again once it's there
+        }
         if (body.icon !== undefined) goal.icon = body.icon;
+        if (body.notYet !== undefined) goal.notYet = body.notYet;
         await goal.save();
         return this.getOne(id, user);
     }
@@ -112,6 +117,7 @@ export class GoalsService {
         const goal = await this.mineOpen(id, user);
         goal.confirmedCents = cents(body.amount);
         goal.checkpoint = todayKey();
+        goal.checkpointAt = new Date();
         goal.toldOn = todayKey();
         await goal.save();
         return this.getOne(id, user);
@@ -122,6 +128,7 @@ export class GoalsService {
         const now = await this.getOne(String(goal._id), user);
         goal.confirmedCents = cents(now.saved);
         goal.checkpoint = todayKey();
+        goal.checkpointAt = new Date();
     }
 
     /**
@@ -159,6 +166,7 @@ export class GoalsService {
         for (const o of others) {
             o.confirmedCents = cents(byId.get(String(o._id))?.saved ?? 0);
             o.checkpoint = today;
+            o.checkpointAt = new Date();
             // Money they still have goes to goals still collecting (not ones whose date passed)
             if (toShare > 0 && o.deadline >= today) {
                 const give = Math.min(toShare, Math.max(0, o.targetCents - o.confirmedCents));
@@ -226,7 +234,10 @@ export class GoalsService {
 
         // History: up to the last 90 days before today (read further back if a goal's checkpoint is older)
         const windowStart = addDays(today, -HISTORY_DAYS);
-        const readFrom = windowStart < earliestCheckpoint ? windowStart : addDays(earliestCheckpoint, 1);
+        // (the checkpoint day itself too: what was entered after the checkpoint moment counts)
+        const readFrom = windowStart < earliestCheckpoint ? windowStart : earliestCheckpoint;
+        const readFromDate = dayKeyToDate(readFrom);
+        const readToDate = dayKeyToDate(addDays(today, 1));
 
         const [bills, pays, futureIncome, pastIncome, costs] = await Promise.all([
             // Bills you share in (ended ones too: their past costs still need telling apart from spending)
@@ -242,12 +253,12 @@ export class GoalsService {
                 .select({ date: 1, amountCents: 1, name: 1 })
                 .lean(),
             this.incomeModel
-                .find({ addedBy: me, status: IncomeStatus.confirmed, date: { $gte: dayKeyToDate(readFrom), $lt: dayKeyToDate(addDays(today, 1)) } })
-                .select({ date: 1, amountCents: 1, pay: 1 })
+                .find({ addedBy: me, status: IncomeStatus.confirmed, date: { $gte: readFromDate, $lt: readToDate } })
+                .select({ date: 1, amountCents: 1, pay: 1, updatedAt: 1 })
                 .lean(),
             this.costModel
-                .find({ sharedBy: me, date: { $gte: dayKeyToDate(readFrom), $lt: dayKeyToDate(addDays(today, 1)) } })
-                .select({ date: 1, amountCents: 1, sharedBy: 1, name: 1, category: 1, paidBy: 1, billing: 1 })
+                .find({ sharedBy: me, date: { $gte: readFromDate, $lt: readToDate } })
+                .select({ date: 1, amountCents: 1, sharedBy: 1, name: 1, category: 1, paidBy: 1, billing: 1, createdAt: 1 })
                 .lean<CostRow[]>(),
         ]);
 
@@ -309,29 +320,36 @@ export class GoalsService {
             billEvents,
         };
 
-        // Money in minus money out after `from`, up to and including `to`: confirmed income in, your share of costs out
-        const netBetween = (from: string, to: string) => {
-            let net = 0;
-            for (const i of pastIncome) {
-                const d = dateToDayKey(i.date);
-                if (d > from && d <= to) net += i.amountCents;
-            }
-            for (const c of costs) {
-                const d = dateToDayKey(c.date);
-                if (d > from && d <= to) net -= shareOf(c);
-            }
-            return net;
-        };
+        // Money in and out, by day, with when it was entered (for the checkpoint day: only what came after counts).
+        // Confirmed income in (when it was confirmed), your share of costs out (when it was added).
+        const flows = [
+            ...pastIncome.map((i: any) => ({ day: dateToDayKey(i.date), at: i.updatedAt ? new Date(i.updatedAt).getTime() : null, cents: i.amountCents })),
+            ...costs.map((c) => ({ day: dateToDayKey(c.date), at: c.createdAt ? new Date(c.createdAt).getTime() : null, cents: -shareOf(c) })),
+        ];
+        const gainBetween = (from: string, to: string, fromAt: number | null) => gainSince(flows, from, to, fromAt);
         const withIds = goals.map((g) => ({
             id: String(g._id),
             targetCents: g.targetCents,
             deadline: g.deadline,
             confirmedCents: g.confirmedCents,
             checkpoint: g.checkpoint,
+            checkpointAt: g.checkpointAt ?? null,
             createdAt: g.createdAt,
             savedCents: g.confirmedCents,
         }));
-        const estimates = estimateSinceCheckpoints(withIds, netBetween, today);
+        const estimates = estimateSinceCheckpoints(withIds, gainBetween, today);
+
+        // Money in the bars stays there, so a bill or a bad week since then has to be made up from what
+        // comes in next before goals get more: the forecast takes it off today (the most any goal's stretch
+        // is behind, once, as the stretches share the same money)
+        let makeUp = 0;
+        for (const g of withIds) {
+            if (g.deadline < today) continue;
+            const at = g.checkpointAt ? new Date(g.checkpointAt).getTime() : null;
+            const { gain, net } = flowSince(flows, g.checkpoint, today, at);
+            makeUp = Math.max(makeUp, gain - net);
+        }
+        if (makeUp > 0) billEvents.push({ day: today, cents: makeUp });
         for (const g of withIds) g.savedCents = g.confirmedCents + (estimates.get(g.id) ?? 0);
 
         const forecasts = new Map(forecastGoals(input, withIds).map((f) => [f.id, f]));
@@ -358,6 +376,12 @@ export class GoalsService {
                     weeklyAllowance: dollars(f.weeklyAllowanceCents),
                     ways: f.ways.map((w) => ({ category: w.category, weekly: dollars(w.weeklyCents), saves: dollars(w.savesCents) })),
                     stillToFind: dollars(f.stillToFindCents),
+                    /** Short: a date to move it to that gets it there and keeps the other goals where they are */
+                    moveTo: f.moveTo,
+                    /** Put this much aside from each pay to get there (null with no pay before its date) */
+                    perPay: f.perPayCents == null ? null : dollars(f.perPayCents),
+                    paysLeft: f.paysLeft,
+                    notYet: !!doc.notYet,
                     createdAt: doc.createdAt,
                 };
             })
@@ -384,6 +408,8 @@ export class GoalsService {
                     .sort((a, b) => b.day.localeCompare(a.day))
                     .map((u) => ({ _id: u.id, name: u.name, date: u.day, amount: dollars(u.cents), counted: u.counted })),
                 historyDays,
+                /** Spent more than came in since the goals' starts: comes off what comes in next before goals get more */
+                toMakeUp: dollars(makeUp),
                 /** Under two weeks of history the numbers are a rough guess */
                 confidence: pattern.confidence,
             },
