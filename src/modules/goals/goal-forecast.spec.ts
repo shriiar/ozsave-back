@@ -52,9 +52,47 @@ describe('goal forecast', () => {
         const out = forecastGoals(input, [macbook, tuition]);
         expect(out.map((f) => f.id)).toEqual(['t', 'mac']);
         const mac = out[1];
-        // by 1 Mar: $6,150 free, minus tuition's $2,000 first, leaves $4,150 for a $2,000 MacBook
+        // Tuition comes first, but by 25 Dec only $1,530 is free ($1,800 pay − 9 days at $30), and it stops there.
+        // So the MacBook waits for $1,530, not $2,000: $3,530 free by 15 Jan
+        expect(out[0].state).toBe('short');
+        expect(out[0].projectedCents).toBe(200000 + 153000);
         expect(mac.state).toBe('on_track');
-        expect(mac.reachDate).toBe('2027-01-29');
+        expect(mac.reachDate).toBe('2027-01-15');
+    });
+
+    it("a goal due sooner that falls short only holds back what it gets by its date (then it stops)", () => {
+        const big = { id: 'big', targetCents: 1000000, deadline: '2027-01-10', savedCents: 0 };
+        const [b, mac] = forecastGoals(input, [macbook, big]);
+        const byItsDate = freeMoneyBy(input, '2027-01-10');
+        expect(b.state).toBe('short');
+        expect(b.projectedCents).toBe(byItsDate);
+        // The MacBook waits for that much, not the full $10,000 the big goal will never collect
+        expect(mac.state).toBe('on_track');
+        expect(mac.projectedCents).toBe(200000);
+        expect(mac.reachDate! <= '2027-03-01').toBe(true);
+        // and its weekly allowance only sets aside what the big goal actually takes
+        const { incomeCents, billCents } = { incomeCents: 1080000, billCents: 240000 };
+        expect(mac.weeklyAllowanceCents).toBe(Math.floor(((incomeCents - billCents - byItsDate - 200000) / 75) * 7));
+    });
+
+    it('agrees with how the bars share money: on each goal\'s date, the same amount', () => {
+        const goals = [
+            { id: 'trip', targetCents: 150000, deadline: '2027-01-05', savedCents: 20000 },
+            { id: 'big', targetCents: 900000, deadline: '2027-02-01', savedCents: 0 },
+            macbook,
+        ];
+        const yesterday = '2026-12-15';
+        const F = (day: string) => (day < today ? 0 : freeMoneyBy(input, day));
+        const asBars = (g: (typeof goals)[number]) =>
+            estimateSinceCheckpoints(
+                goals.map((x) => ({ ...x, confirmedCents: x.savedCents, checkpoint: yesterday })),
+                (from, to) => F(to) - F(from),
+                g.deadline,
+            ).get(g.id)!;
+        for (const f of forecastGoals(input, goals)) {
+            const g = goals.find((x) => x.id === f.id)!;
+            expect(f.projectedCents).toBe(g.savedCents + asBars(g));
+        }
     });
 
     it('a smaller weekly allowance when an earlier goal needs money too', () => {

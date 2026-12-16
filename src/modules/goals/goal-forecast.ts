@@ -8,7 +8,9 @@
 // One-off income (gifts, selling something) is never guessed from the past: only what's entered counts.
 // The forecast leans cautious on purpose: better a pleasant surprise than finding out too late.
 // Goals fill up in deadline order: money goes to the soonest goal until it's covered, then the next.
-// (What each has now is shared differently: see estimateSinceCheckpoints.)
+// A goal stops collecting on its date, so a goal due sooner only holds back what it will actually get by
+// then: if it falls short, money after its date goes to the next goal. This is the same rule the bars
+// follow (see estimateSinceCheckpoints): looked at on each goal's date, the two give the same amounts.
 // Nothing here ever suggests earning more: when a goal is short we only say by how much, and which
 // flexible spending could cover it.
 import { addDays } from '../income/pay-schedule';
@@ -127,7 +129,7 @@ export function sortGoals<T extends GoalInput>(goals: T[]): T[] {
 
 export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalForecast[] {
     const out: GoalForecast[] = [];
-    let neededBefore = 0; // what the goals due earlier still need
+    let neededBefore = 0; // what the goals due earlier will take by their own dates
 
     for (const g of sortGoals(goals)) {
         const remaining = Math.max(0, g.targetCents - g.savedCents);
@@ -167,7 +169,7 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
             }
         }
 
-        // Everyday spending a week that still lands it: what's left after bills and earlier goals
+        // Everyday spending a week that still lands it: what's left after bills and what earlier goals take
         const { incomeCents, billCents } = scheduledNet(input, g.deadline);
         const spendDays = Math.max(1, daysLeft);
         const allowance = Math.max(0, Math.floor(((incomeCents - billCents - needed) / spendDays) * 7));
@@ -209,7 +211,8 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
             ways,
             stillToFindCents: stillToFind,
         });
-        neededBefore = needed;
+        // It stops collecting on its date: later goals only wait for what it actually gets
+        neededBefore += forThis;
     }
     return out;
 }
