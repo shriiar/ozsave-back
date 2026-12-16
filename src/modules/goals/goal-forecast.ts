@@ -224,13 +224,24 @@ export function estimateSinceCheckpoints(
     netSince: (day: string) => number,
 ): Map<string, number> {
     const out = new Map<string, number>();
+    // Kept apart: money a goal due sooner took, and a loss a goal due sooner already took the hit for
     let taken = 0;
+    let lost = 0;
     for (const g of sortGoals(goals)) {
         const room = Math.max(0, g.targetCents - g.confirmedCents);
-        const left = netSince(g.checkpoint) - taken;
-        const est = (left >= 0 ? Math.min(room, left) : Math.max(-g.confirmedCents, left)) || 0; // no -0
-        out.set(g.id, est);
-        taken += est;
+        const net = netSince(g.checkpoint);
+        let est: number;
+        if (net >= 0) {
+            // Money left over since this goal's "Update what I have": soonest goal first, up to what each needs.
+            // If goals due sooner took it all, this one just doesn't go up (it never goes down for that).
+            est = Math.max(0, Math.min(room, net - taken));
+            taken += est;
+        } else {
+            // More out than in since then: comes off once, soonest goal first, never below $0
+            est = Math.max(-g.confirmedCents, Math.min(0, net - lost));
+            lost += est;
+        }
+        out.set(g.id, est || 0); // no -0
     }
     return out;
 }

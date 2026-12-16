@@ -105,6 +105,24 @@ describe('estimate since the person last told us', () => {
         expect(worse.get('a')).toBe(-20000);
         expect(worse.get('b')).toBe(0);
     });
+
+    it("a goal never loses money because a goal due sooner took it (only its own stretch running at a loss)", () => {
+        // a: told us on 20 Nov, $500 in since then. b and c: told us today, nothing in or out since.
+        const mixed = [
+            { id: 'a', targetCents: 80000, deadline: '2026-12-01', savedCents: 0, confirmedCents: 30000, checkpoint: '2026-11-20' },
+            { id: 'b', targetCents: 100000, deadline: '2027-01-10', savedCents: 0, confirmedCents: 20000, checkpoint: '2026-12-16' },
+            { id: 'c', targetCents: 10000, deadline: '2027-02-01', savedCents: 0, confirmedCents: 15000, checkpoint: '2026-12-16' },
+        ];
+        const net = (day: string) => (day === '2026-11-20' ? 50000 : 0);
+        const est = estimateSinceCheckpoints(mixed, net);
+        expect(est.get('a')).toBe(50000);
+        expect(est.get('b')).toBe(0); // keeps its $200
+        expect(est.get('c')).toBe(0); // keeps its $150
+        // But if b's own stretch ran $80 at a loss, b goes down by that $80
+        const lossy = estimateSinceCheckpoints(mixed, (day) => (day === '2026-11-20' ? 50000 : -8000));
+        expect(lossy.get('b')).toBe(-8000);
+        expect(lossy.get('c')).toBe(0); // the same $80, not taken twice
+    });
 });
 
 describe('income not received yet', () => {
