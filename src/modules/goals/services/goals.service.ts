@@ -4,6 +4,7 @@
 //   - their share of bills due before the deadlines
 //   - their spending pattern: the typical week of the last 12 (spending-pattern.ts)
 // One-off income is never guessed from the past.
+// A goal stops collecting money on its date; then it's "Give me more time" (moreTime) or closeGoal.
 // Everything is the person's own: their share of costs (as the Costs page shows "your share"),
 // income they added, bills they share in.
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
@@ -13,7 +14,7 @@ import * as moment from 'moment-timezone';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { Goal } from '../goal.model';
-import { AddGoalDto, EditGoalDto, GoalAmountDto } from '../goal.validation';
+import { AddGoalDto, CloseGoalDto, EditGoalDto, GoalAmountDto, GoalMoreTimeDto } from '../goal.validation';
 import { DayAmount, estimateSinceCheckpoints, expectedIncome, forecastGoals, ForecastInput, daysBetween } from '../goal-forecast';
 import { PATTERN_WEEKS, spendingPattern, SpendRow } from '../spending-pattern';
 import { Income, IncomeStatus } from 'src/modules/income/income.model';
@@ -30,6 +31,8 @@ const HISTORY_DAYS = 7 * PATTERN_WEEKS;
 /** Unconfirmed paydays older than this aren't mentioned any more */
 const UNCONFIRMED_SHOWN_DAYS = 30;
 const MAX_GOALS = 10;
+/** Finished goals shown at most */
+const MAX_FINISHED = 20;
 /** How far ahead a goal can be */
 const MAX_YEARS_AHEAD = 5;
 
@@ -61,9 +64,16 @@ export class GoalsService {
         return goal;
     }
 
+    /** One of their goals that's still going (a closed goal can only be deleted) */
+    private async mineOpen(id: string, user: IUser) {
+        const goal = await this.mine(id, user);
+        if (goal.closedAt) throw new BadRequestException('This goal is closed');
+        return goal;
+    }
+
     async addGoal(body: AddGoalDto, user: IUser) {
         this.checkDeadline(body.deadline);
-        const count = await this.goalModel.countDocuments({ user: user._id });
+        const count = await this.goalModel.countDocuments({ user: user._id, closedAt: null });
         if (count >= MAX_GOALS) throw new BadRequestException(`You can have up to ${MAX_GOALS} goals`);
         const goal = await this.goalModel.create({
             user: user._id,
@@ -72,15 +82,18 @@ export class GoalsService {
             deadline: body.deadline,
             confirmedCents: cents(body.saved ?? 0),
             checkpoint: todayKey(),
+            toldOn: todayKey(),
             icon: body.icon ?? null,
         });
         return this.getOne(String(goal._id), user);
     }
 
     async editGoal(id: string, body: EditGoalDto, user: IUser) {
-        const goal = await this.mine(id, user);
+        const goal = await this.mineOpen(id, user);
         if (body.deadline !== undefined && body.deadline !== goal.deadline) {
             this.checkDeadline(body.deadline);
+            // A goal whose date had passed was frozen at what it had: a new date restarts it from there
+            if (goal.deadline < todayKey()) await this.restartFromNow(goal, user);
             goal.deadline = body.deadline;
         }
         if (body.name !== undefined) goal.name = body.name.trim();
@@ -96,11 +109,86 @@ export class GoalsService {
      * (There's no "add money": the app works that out from income, bills and costs.)
      */
     async setSaved(id: string, body: GoalAmountDto, user: IUser) {
-        const goal = await this.mine(id, user);
+        const goal = await this.mineOpen(id, user);
         goal.confirmedCents = cents(body.amount);
         goal.checkpoint = todayKey();
+        goal.toldOn = todayKey();
         await goal.save();
         return this.getOne(id, user);
+    }
+
+    /** Start this goal's count again from today, from what it has now (nothing counted twice) */
+    private async restartFromNow(goal: any, user: IUser) {
+        const now = await this.getOne(String(goal._id), user);
+        goal.confirmedCents = cents(now.saved);
+        goal.checkpoint = todayKey();
+    }
+
+    /**
+     * "Give me more time": a new date, usually after the old one passed. It keeps what it had and starts
+     * collecting again from today.
+     */
+    async moreTime(id: string, body: GoalMoreTimeDto, user: IUser) {
+        const goal = await this.mineOpen(id, user);
+        this.checkDeadline(body.deadline);
+        await this.restartFromNow(goal, user);
+        goal.deadline = body.deadline;
+        await goal.save();
+        return this.getOne(id, user);
+    }
+
+    /**
+     * "Close this goal" (reached, or the date passed and they're done with it). It stops taking money and
+     * moves to "Finished goals" with what it had.
+     *   kept = false: they spent it (bought the thing). That money's gone; the other goals stay as they are.
+     *   kept = true: they still have it. It goes to their goals still going, soonest first, up to what each needs.
+     * Either way the other goals restart their count from today at what they have now, so the closed
+     * goal's share isn't handed out again.
+     */
+    async closeGoal(id: string, body: CloseGoalDto, user: IUser) {
+        const goal = await this.mineOpen(id, user);
+        const today = todayKey();
+        const { goals: now } = await this.listGoals(user);
+        const closing = now.find((g) => g._id === id);
+        if (!closing) throw new NotFoundException('Goal not found');
+        let toShare = body.kept ? cents(closing.saved) : 0;
+
+        const others = await this.goalModel.find({ user: user._id, closedAt: null, _id: { $ne: goal._id } });
+        const byId = new Map(now.map((g) => [g._id, g]));
+        others.sort((a, b) => a.deadline.localeCompare(b.deadline) || a.createdAt.getTime() - b.createdAt.getTime());
+        for (const o of others) {
+            o.confirmedCents = cents(byId.get(String(o._id))?.saved ?? 0);
+            o.checkpoint = today;
+            // Money they still have goes to goals still collecting (not ones whose date passed)
+            if (toShare > 0 && o.deadline >= today) {
+                const give = Math.min(toShare, Math.max(0, o.targetCents - o.confirmedCents));
+                o.confirmedCents += give;
+                toShare -= give;
+            }
+        }
+        await Promise.all(others.map((o) => o.save()));
+
+        goal.closedAt = new Date();
+        goal.outcome = body.kept ? 'kept' : 'spent';
+        goal.closedSavedCents = cents(closing.saved);
+        await goal.save();
+        return this.finishedRow(goal.toObject());
+    }
+
+    private finishedRow(g: any) {
+        const saved = g.closedSavedCents ?? 0;
+        return {
+            _id: String(g._id),
+            name: g.name,
+            icon: g.icon ?? null,
+            target: dollars(g.targetCents),
+            saved: dollars(saved),
+            deadline: g.deadline,
+            closedAt: g.closedAt,
+            outcome: g.outcome,
+            /** Had the full amount when closed */
+            reached: saved >= g.targetCents,
+        };
     }
 
     async deleteGoal(id: string, user: IUser) {
@@ -119,11 +207,17 @@ export class GoalsService {
     }
 
     async listGoals(user: IUser) {
-        const goals = await this.goalModel.find({ user: user._id }).lean();
+        const all = await this.goalModel.find({ user: user._id }).lean();
+        const goals = all.filter((g) => !g.closedAt);
+        const finished = all
+            .filter((g) => g.closedAt)
+            .sort((a, b) => new Date(b.closedAt!).getTime() - new Date(a.closedAt!).getTime())
+            .slice(0, MAX_FINISHED)
+            .map((g) => this.finishedRow(g));
         const today = todayKey();
         const me = new Types.ObjectId(String(user._id));
 
-        if (!goals.length) return { goals: [], summary: null };
+        if (!goals.length) return { goals: [], finished, summary: null };
 
         const lastDeadline = goals.reduce((m, g) => (g.deadline > m ? g.deadline : m), today);
         // Look a year past the last deadline, for "you'll get there on …" when it's late
@@ -185,7 +279,10 @@ export class GoalsService {
         // paydays the pays will make
         const pending = futureIncome.map((i: any) => ({ id: String(i._id), name: i.name ?? null, day: dateToDayKey(i.date), cents: i.amountCents }));
         // A passed payday from before the last "Update what I have" is already in what they said they have
-        const toldOn = goals.reduce<string | null>((m, g) => (!m || g.checkpoint > m ? g.checkpoint : m), null);
+        const toldOn = all.reduce<string | null>((m, g) => {
+            const told = g.toldOn ?? g.checkpoint;
+            return !m || told > m ? told : m;
+        }, null);
         const expected = expectedIncome(pending, today, toldOn);
         const incomeEvents: DayAmount[] = expected.events;
         for (const p of pays) {
@@ -210,11 +307,17 @@ export class GoalsService {
             billEvents,
         };
 
-        // What's been set aside since each goal's checkpoint: income in, your share of costs out
-        const netSince = (checkpoint: string) => {
+        // Money in minus money out after `from`, up to and including `to`: confirmed income in, your share of costs out
+        const netBetween = (from: string, to: string) => {
             let net = 0;
-            for (const i of pastIncome) if (dateToDayKey(i.date) > checkpoint) net += i.amountCents;
-            for (const c of costs) if (dateToDayKey(c.date) > checkpoint) net -= shareOf(c);
+            for (const i of pastIncome) {
+                const d = dateToDayKey(i.date);
+                if (d > from && d <= to) net += i.amountCents;
+            }
+            for (const c of costs) {
+                const d = dateToDayKey(c.date);
+                if (d > from && d <= to) net -= shareOf(c);
+            }
             return net;
         };
         const withIds = goals.map((g) => ({
@@ -226,7 +329,7 @@ export class GoalsService {
             createdAt: g.createdAt,
             savedCents: g.confirmedCents,
         }));
-        const estimates = estimateSinceCheckpoints(withIds, netSince);
+        const estimates = estimateSinceCheckpoints(withIds, netBetween, today);
         for (const g of withIds) g.savedCents = g.confirmedCents + (estimates.get(g.id) ?? 0);
 
         const forecasts = new Map(forecastGoals(input, withIds).map((f) => [f.id, f]));
@@ -261,6 +364,8 @@ export class GoalsService {
         const open = result.filter((g) => g.state !== 'reached' && g.state !== 'past');
         return {
             goals: result,
+            /** Closed goals, latest first */
+            finished,
             summary: {
                 /** Everyday spending a week that keeps every goal on course */
                 weeklyAllowance: open.length ? Math.min(...open.map((g) => g.weeklyAllowance)) : null,

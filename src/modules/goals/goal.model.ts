@@ -6,6 +6,8 @@
 //     goals are read and never stored. Income only counts here once it's confirmed as received.
 // "Update what I have" moves the checkpoint to that day, so nothing is counted twice. There's no
 // "add money": the app works it out from income, bills and costs.
+// A goal stops collecting money on its date. Then the person picks "Give me more time" (a new date; it
+// starts again from what it has) or closes it. Closed goals stay as a record ("Finished goals").
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import mongoose, { Document, Types } from 'mongoose';
 
@@ -33,6 +35,23 @@ export class Goal {
     /** The day of that; money in and out after it is estimated on top, 'YYYY-MM-DD' */
     @Prop({ type: String, required: true })
     checkpoint: string;
+
+    /** The last day the person told us what they have (adding it, "Update what I have"); the checkpoint
+     *  can also move when the app restarts the count (another goal closed, more time) */
+    @Prop({ type: String, default: null })
+    toldOn: string | null;
+
+    /** Set when the person closes it: it no longer takes money and shows under "Finished goals" */
+    @Prop({ type: Date, default: null })
+    closedAt: Date | null;
+
+    /** On closing: 'spent' (they used the money) or 'kept' (they still have it: it went to their other goals) */
+    @Prop({ type: String, enum: ['spent', 'kept', null], default: null })
+    outcome: 'spent' | 'kept' | null;
+
+    /** What it had when closed */
+    @Prop({ type: Number, default: null })
+    closedSavedCents: number | null;
 
     /** An icon name the app picks from (laptop, plane, school…) */
     @Prop({ type: String, default: null, maxlength: 30 })

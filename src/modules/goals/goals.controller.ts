@@ -8,7 +8,7 @@ import { ResponseMessage } from 'src/common/decorators/response_message.decorato
 import { USER_ROLE } from '../users/user/users.constant';
 import { IUser } from '../users/user/users.interface';
 import { GoalsService } from './services/goals.service';
-import { AddGoalDto, EditGoalDto, GoalAmountDto } from './goal.validation';
+import { AddGoalDto, CloseGoalDto, EditGoalDto, GoalAmountDto, GoalMoreTimeDto } from './goal.validation';
 
 @ApiTags('Goals')
 @ApiBearerAuth()
@@ -44,6 +44,22 @@ export class GoalsController {
     @ResponseMessage('Updated')
     async setSaved(@Param('id') id: string, @Body() body: GoalAmountDto, @CurrentUser() user: IUser) {
         return this.goalsService.setSaved(id, body, user);
+    }
+
+    /** "Give me more time": a new date. It keeps what it has and starts collecting again from today */
+    @Post(':id/more-time')
+    @ApiBody({ type: GoalMoreTimeDto })
+    @ResponseMessage('Goal moved')
+    async moreTime(@Param('id') id: string, @Body() body: GoalMoreTimeDto, @CurrentUser() user: IUser) {
+        return this.goalsService.moreTime(id, body, user);
+    }
+
+    /** "Close this goal": it stops taking money and moves to "Finished goals" */
+    @Post(':id/close')
+    @ApiBody({ type: CloseGoalDto })
+    @ResponseMessage('Goal closed')
+    async close(@Param('id') id: string, @Body() body: CloseGoalDto, @CurrentUser() user: IUser) {
+        return this.goalsService.closeGoal(id, body, user);
     }
 
     @Delete(':id')

@@ -83,45 +83,83 @@ describe('goal forecast', () => {
     });
 });
 
-describe('estimate since the person last told us', () => {
+describe('what each goal has now (since "Update what I have")', () => {
+    const TODAY = '2026-12-16';
+    // Income on given days; netBetween(from, to) = money after `from`, up to and including `to`
+    const money = (days: Record<string, number>) => (from: string, to: string) =>
+        Object.entries(days).reduce((sum, [d, c]) => (d > from && d <= to ? sum + c : sum), 0);
     const goals = [
         { id: 'a', targetCents: 100000, deadline: '2027-01-10', savedCents: 0, confirmedCents: 20000, checkpoint: '2026-12-01' },
         { id: 'b', targetCents: 100000, deadline: '2027-02-10', savedCents: 0, confirmedCents: 0, checkpoint: '2026-12-01' },
     ];
 
-    it('shares leftover money out in deadline order, never past what a goal needs', () => {
-        const est = estimateSinceCheckpoints(goals, () => 100000);
-        expect(est.get('a')).toBe(80000); // room left: $1,000 − $200
-        expect(est.get('b')).toBe(20000);
+    it('each goal gets what keeps it on pace, soonest first, then the spare goes to the soonest', () => {
+        // $1,000 left over in the 15 days since 1 Dec
+        const est = estimateSinceCheckpoints(goals, () => 100000, TODAY);
+        // b needs $1,000 over 71 days: 15 days' worth is $211.27. a gets its pace, then everything spare
+        expect(est.get('b')).toBe(21127);
+        expect(est.get('a')).toBe(100000 - 21127);
+        expect(est.get('a')! + est.get('b')!).toBe(100000); // never more than came in
+    });
+
+    it("when money's tight the soonest goal is paid first (the later one waits)", () => {
+        // Only $200 left over: a's pace is $300 (15 of 40 days of its $800), so it takes it all
+        const est = estimateSinceCheckpoints(goals, () => 20000, TODAY);
+        expect(est.get('a')).toBe(20000);
+        expect(est.get('b')).toBe(0);
+    });
+
+    it('never gives a goal more than it still needs', () => {
+        const est = estimateSinceCheckpoints(goals, () => 1_000_000, TODAY);
+        expect(est.get('a')).toBe(80000);
+        expect(est.get('b')).toBe(100000);
     });
 
     it('more out than in comes off, from the soonest goal first, never below $0', () => {
         // Spent $50 more than came in: comes off goal a (which had $200)
-        const est = estimateSinceCheckpoints(goals, () => -5000);
+        const est = estimateSinceCheckpoints(goals, () => -5000, TODAY);
         expect(est.get('a')).toBe(-5000);
         expect(est.get('b')).toBe(0);
         // Spent $500 more: a can only go down to $0; b had nothing to lose
-        const worse = estimateSinceCheckpoints(goals, () => -50000);
+        const worse = estimateSinceCheckpoints(goals, () => -50000, TODAY);
         expect(worse.get('a')).toBe(-20000);
         expect(worse.get('b')).toBe(0);
     });
 
+    it('a goal stops collecting on its date: money after that goes to the goals still going', () => {
+        const past = { id: 'p', targetCents: 800000, deadline: '2026-12-01', savedCents: 0, confirmedCents: 30000, checkpoint: '2026-11-20' };
+        const live = { id: 'l', targetCents: 300000, deadline: '2027-03-01', savedCents: 0, confirmedCents: 0, checkpoint: '2026-11-20' };
+        // $500 came in before 1 Dec, $2,000 after
+        const est = estimateSinceCheckpoints([past, live], money({ '2026-11-25': 50000, '2026-12-10': 200000 }), TODAY);
+        expect(est.get('p')).toBe(50000); // only what came before its date
+        expect(est.get('l')).toBe(200000); // the rest isn't swallowed by the goal whose date passed
+    });
+
     it("a goal never loses money because a goal due sooner took it (only its own stretch running at a loss)", () => {
-        // a: told us on 20 Nov, $500 in since then. b and c: told us today, nothing in or out since.
+        // a: told us on 20 Nov, $500 in before its date. b and c: told us on 10 Dec, nothing since.
         const mixed = [
             { id: 'a', targetCents: 80000, deadline: '2026-12-01', savedCents: 0, confirmedCents: 30000, checkpoint: '2026-11-20' },
-            { id: 'b', targetCents: 100000, deadline: '2027-01-10', savedCents: 0, confirmedCents: 20000, checkpoint: '2026-12-16' },
-            { id: 'c', targetCents: 10000, deadline: '2027-02-01', savedCents: 0, confirmedCents: 15000, checkpoint: '2026-12-16' },
+            { id: 'b', targetCents: 100000, deadline: '2027-01-10', savedCents: 0, confirmedCents: 20000, checkpoint: '2026-12-10' },
+            { id: 'c', targetCents: 10000, deadline: '2027-02-01', savedCents: 0, confirmedCents: 15000, checkpoint: '2026-12-10' },
         ];
-        const net = (day: string) => (day === '2026-11-20' ? 50000 : 0);
-        const est = estimateSinceCheckpoints(mixed, net);
+        const est = estimateSinceCheckpoints(mixed, money({ '2026-11-25': 50000 }), TODAY);
         expect(est.get('a')).toBe(50000);
         expect(est.get('b')).toBe(0); // keeps its $200
         expect(est.get('c')).toBe(0); // keeps its $150
-        // But if b's own stretch ran $80 at a loss, b goes down by that $80
-        const lossy = estimateSinceCheckpoints(mixed, (day) => (day === '2026-11-20' ? 50000 : -8000));
+        // b and c's stretch ran $80 at a loss: comes off once (b, the sooner), not from both
+        const lossy = estimateSinceCheckpoints(mixed, money({ '2026-11-25': 50000, '2026-12-12': -8000 }), TODAY);
         expect(lossy.get('b')).toBe(-8000);
-        expect(lossy.get('c')).toBe(0); // the same $80, not taken twice
+        expect(lossy.get('c')).toBe(0);
+    });
+
+    it('money a goal took only counts against another goal for what came in on days they share', () => {
+        // a since 30 Nov, b since 10 Dec. $300 came on 5 Dec (only a's) and $300 on 12 Dec (both)
+        const a = { id: 'a', targetCents: 100000, deadline: '2027-01-10', savedCents: 0, confirmedCents: 0, checkpoint: '2026-11-30' };
+        const b = { id: 'b', targetCents: 100000, deadline: '2027-03-01', savedCents: 0, confirmedCents: 0, checkpoint: '2026-12-10' };
+        const est = estimateSinceCheckpoints([a, b], money({ '2026-12-05': 30000, '2026-12-12': 30000 }), TODAY);
+        expect(est.get('a')! + est.get('b')!).toBeLessThanOrEqual(60000); // never more than came in
+        expect(est.get('b')).toBeGreaterThan(0); // b gets its pace out of the shared $300
+        expect(est.get('a')).toBeGreaterThan(est.get('b')!); // a, the sooner, gets the most
     });
 });
 

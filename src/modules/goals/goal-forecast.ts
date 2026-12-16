@@ -8,6 +8,7 @@
 // One-off income (gifts, selling something) is never guessed from the past: only what's entered counts.
 // The forecast leans cautious on purpose: better a pleasant surprise than finding out too late.
 // Goals fill up in deadline order: money goes to the soonest goal until it's covered, then the next.
+// (What each has now is shared differently: see estimateSinceCheckpoints.)
 // Nothing here ever suggests earning more: when a goal is short we only say by how much, and which
 // flexible spending could cover it.
 import { addDays } from '../income/pay-schedule';
@@ -213,35 +214,68 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
     return out;
 }
 
+/** A stretch of days: after `from`, up to and including `to` */
+type Stretch = { from: string; to: string };
+const stretchDays = (s: Stretch) => Math.max(0, daysBetween(s.from, s.to));
+
 /**
- * What's changed since each goal was last told what the person has: money that came in minus what
- * went out since then. More in than out fills goals in deadline order (a goal never gets more than it
- * still needs). More out than in comes off too, from the soonest goal first, never below $0: after a
- * bad week the bar goes down. `netSince(day)` is income minus spending after `day`, up to today.
+ * What each goal has gained or lost since the person last told us what they have for it ("Update what
+ * I have"): money in minus money out over its own stretch, from then up to today, or up to its date
+ * once that's passed (a goal stops collecting money on its date).
+ *
+ * Leftover money is shared like this:
+ *   1. each goal gets what it needs to stay on pace (what's left to find, spread evenly up to its date),
+ *      soonest goal first, so a goal due soon is never put at risk for one due later
+ *   2. anything spare goes to the soonest goal, then the next, never past what a goal needs
+ * So every goal's bar moves, and the soonest one moves fastest.
+ *
+ * More out than in comes off once, soonest goal first, never below $0: after a bad week the bar goes
+ * down. A goal never goes down just because a goal due sooner took the money.
+ *
+ * Goals' stretches can differ (each has its own "Update what I have" day), so money one goal took only
+ * counts against another for the part that came in on days their stretches share (by money, not days:
+ * a pay on a shared day counts in full).
+ * `netBetween(from, to)`: income minus spending after `from`, up to and including `to`.
  */
 export function estimateSinceCheckpoints(
     goals: (GoalInput & { confirmedCents: number; checkpoint: string })[],
-    netSince: (day: string) => number,
+    netBetween: (from: string, to: string) => number,
+    today: string,
 ): Map<string, number> {
-    const out = new Map<string, number>();
-    // Kept apart: money a goal due sooner took, and a loss a goal due sooner already took the hit for
-    let taken = 0;
-    let lost = 0;
-    for (const g of sortGoals(goals)) {
+    const rows = sortGoals(goals).map((g) => {
+        const stretch: Stretch = { from: g.checkpoint, to: g.deadline < today ? g.deadline : today };
+        const net = stretchDays(stretch) ? netBetween(stretch.from, stretch.to) : 0;
         const room = Math.max(0, g.targetCents - g.confirmedCents);
-        const net = netSince(g.checkpoint);
-        let est: number;
-        if (net >= 0) {
-            // Money left over since this goal's "Update what I have": soonest goal first, up to what each needs.
-            // If goals due sooner took it all, this one just doesn't go up (it never goes down for that).
-            est = Math.max(0, Math.min(room, net - taken));
-            taken += est;
-        } else {
-            // More out than in since then: comes off once, soonest goal first, never below $0
-            est = Math.max(-g.confirmedCents, Math.min(0, net - lost));
-            lost += est;
+        // On pace: what's left to find, spread evenly from the checkpoint to the date
+        const total = daysBetween(g.checkpoint, g.deadline);
+        const due = total <= 0 ? room : Math.round((room * Math.min(stretchDays(stretch), total)) / total);
+        return { id: g.id, stretch, net, room, due, confirmed: g.confirmedCents, est: 0 };
+    });
+
+    type Row = (typeof rows)[number];
+    // How much of o's money (or loss) came on days r's stretch covers too, 0 to 1
+    const shared = new Map<string, number>();
+    const shareOf = (o: Row, r: Row) => {
+        const key = `${o.id}|${r.id}`;
+        if (!shared.has(key)) {
+            const from = o.stretch.from > r.stretch.from ? o.stretch.from : r.stretch.from;
+            const to = o.stretch.to < r.stretch.to ? o.stretch.to : r.stretch.to;
+            const both = o.net && daysBetween(from, to) > 0 ? netBetween(from, to) / o.net : 0;
+            shared.set(key, Math.min(1, Math.max(0, both)));
         }
-        out.set(g.id, est || 0); // no -0
-    }
-    return out;
+        return shared.get(key)!;
+    };
+    // Money other goals already took (or lost) that came in this goal's stretch
+    const takenIn = (r: Row, sign: 1 | -1) =>
+        rows.reduce((sum, o) => (o !== r && Math.sign(o.est) === sign ? sum + o.est * shareOf(o, r) : sum), 0);
+
+    const gaining = rows.filter((r) => r.net > 0);
+    // 1. On pace, soonest first
+    for (const r of gaining) r.est = Math.max(0, Math.min(r.room, r.due, Math.floor(r.net - takenIn(r, 1))));
+    // 2. What's spare, soonest first
+    for (const r of gaining) r.est += Math.max(0, Math.min(r.room - r.est, Math.floor(r.net - r.est - takenIn(r, 1))));
+    // More out than in: once, soonest first, never below $0
+    for (const r of rows.filter((x) => x.net < 0)) r.est = Math.max(-r.confirmed, Math.min(0, Math.ceil(r.net - takenIn(r, -1))));
+
+    return new Map(rows.map((r) => [r.id, r.est || 0])); // no -0
 }

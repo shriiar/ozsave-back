@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_AMOUNT = 1_000_000;
@@ -60,4 +60,18 @@ export class GoalAmountDto {
     @Min(0, { message: "The amount can't be less than $0" })
     @Max(MAX_AMOUNT, { message: 'The amount can be up to $1,000,000' })
     amount: number;
+}
+
+/** "Give me more time": a new date for a goal */
+export class GoalMoreTimeDto {
+    @ApiProperty({ example: '2027-06-01', description: 'The new date, YYYY-MM-DD' })
+    @Matches(DAY, { message: 'The date must look like 2027-06-01' })
+    deadline: string;
+}
+
+/** "Close this goal" */
+export class CloseGoalDto {
+    @ApiProperty({ example: true, description: 'true: they still have the money (it goes to their other goals); false: they spent it' })
+    @IsBoolean({ message: 'Say whether you still have the money' })
+    kept: boolean;
 }
