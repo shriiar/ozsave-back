@@ -2,7 +2,8 @@
 // The maths lives in ../goal-forecast.ts; this file gathers the person's numbers for it:
 //   - pays (paydays ahead), income entered for later, and paydays waiting to be confirmed (7 days)
 //   - their share of bills due before the deadlines
-//   - their spending pattern: the typical week of the last 12 (spending-pattern.ts)
+//   - their spending pattern (../../spending-pattern): the top of their usual week plus now-and-then spending,
+//     and the habits suggestions are made from
 // One-off income is never guessed from the past.
 // A goal stops collecting money on its date; then it's "Give me more time" (moreTime) or closeGoal.
 // Everything is the person's own: their share of costs (as the Costs page shows "your share"),
@@ -16,7 +17,7 @@ import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { Goal } from '../goal.model';
 import { AddGoalDto, CloseGoalDto, EditGoalDto, GoalAmountDto, GoalMoreTimeDto } from '../goal.validation';
 import { DayAmount, estimateSinceCheckpoints, expectedIncome, flowSince, forecastGoals, ForecastInput, daysBetween, gainSince } from '../goal-forecast';
-import { PATTERN_WEEKS, spendingPattern, SpendRow } from '../spending-pattern';
+import { patternReadFrom, SpendingPatternService } from 'src/modules/spending-pattern/services/spending-pattern.service';
 import { Income, IncomeStatus } from 'src/modules/income/income.model';
 import { Pay } from 'src/modules/income/pay.model';
 import { addDays, dateToDayKey, dayKeyToDate, isDayKey, paydaysBetween, todayKey } from 'src/modules/income/pay-schedule';
@@ -26,8 +27,6 @@ import { BillingFrequency } from 'src/modules/billing/billing.interface';
 const cents = (amount: number) => Math.round(Number(Number(amount).toFixed(2)) * 100);
 const dollars = (c: number) => Number(((c ?? 0) / 100).toFixed(2));
 
-/** Days of history the spending pattern comes from: its 12 weeks */
-const HISTORY_DAYS = 7 * PATTERN_WEEKS;
 /** Unconfirmed paydays older than this aren't mentioned any more */
 const UNCONFIRMED_SHOWN_DAYS = 30;
 const MAX_GOALS = 10;
@@ -36,7 +35,7 @@ const MAX_FINISHED = 20;
 /** How far ahead a goal can be */
 const MAX_YEARS_AHEAD = 5;
 
-type CostRow = { date: Date; amountCents: number; sharedBy: Types.ObjectId[]; name: string; category: string; paidBy: Types.ObjectId; billing?: Types.ObjectId | null; createdAt?: Date };
+type CostRow = { _id: Types.ObjectId; date: Date; amountCents: number; sharedBy: Types.ObjectId[]; name: string; category: string; paidBy: Types.ObjectId; billing?: Types.ObjectId | null; createdAt?: Date };
 
 @Injectable()
 export class GoalsService {
@@ -46,6 +45,7 @@ export class GoalsService {
         @InjectModel(Income.name) private readonly incomeModel: Model<Income>,
         @InjectModel(Pay.name) private readonly payModel: Model<Pay>,
         @InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
+        private readonly patternService: SpendingPatternService,
     ) {}
 
     /* ---------- changing goals ---------- */
@@ -233,7 +233,8 @@ export class GoalsService {
         const earliestCheckpoint = goals.reduce((m, g) => (g.checkpoint < m ? g.checkpoint : m), today);
 
         // History: up to the last 90 days before today (read further back if a goal's checkpoint is older)
-        const windowStart = addDays(today, -HISTORY_DAYS);
+        // (the spending pattern's 12 complete weeks)
+        const windowStart = patternReadFrom(today);
         // (the checkpoint day itself too: what was entered after the checkpoint moment counts)
         const readFrom = windowStart < earliestCheckpoint ? windowStart : earliestCheckpoint;
         const readFromDate = dayKeyToDate(readFrom);
@@ -276,17 +277,16 @@ export class GoalsService {
         if (historyFrom < windowStart) historyFrom = windowStart;
         const historyDays = Math.max(0, daysBetween(historyFrom, today));
 
-        // Costs a bill made. Newer ones point at their bill; older ones are told by the name of one of your
-        // bills, whatever the amount (a bill's price changes, its old payments are still bills). Bills are
-        // never everyday spending, so they never show up as something to cut back on.
-        const billNames = new Set(bills.map((b: any) => String(b.name).trim().toLowerCase()));
-        const isFromBill = (c: CostRow) => !!c.billing || billNames.has(String(c.name).trim().toLowerCase());
-
-        // Spending pattern: your share of costs, bills left out
-        const spendRows: SpendRow[] = costs
-            .filter((c) => !isFromBill(c))
-            .map((c) => ({ day: dateToDayKey(c.date), cents: shareOf(c), category: c.category }));
-        const pattern = spendingPattern(spendRows, today, historyFrom);
+        // Spending pattern: your share of costs, bills left out (the same one the dashboard shows)
+        const oldestIncomeDay = pastIncome
+            .map((i: any) => dateToDayKey(i.date))
+            .filter((d) => d >= windowStart)
+            .reduce<string | null>((m, d) => (!m || d < m ? d : m), null);
+        const pattern = await this.patternService.fromRows(user, today, {
+            costs: costs.filter((c) => dateToDayKey(c.date) >= windowStart),
+            bills: bills as any[],
+            oldestIncomeDay,
+        });
 
         // Money ahead: income not received yet (passed-but-unconfirmed paydays count for 7 days), then
         // paydays the pays will make
@@ -314,8 +314,8 @@ export class GoalsService {
         const input: ForecastInput = {
             today,
             historyDays,
-            spendPerDayCents: pattern.perDayCents,
-            spendByCategoryPerDayCents: pattern.byCategoryPerDayCents,
+            spendPerDayCents: pattern.planning.perDayCents,
+            habits: pattern.categories,
             incomeEvents,
             billEvents,
         };
@@ -374,7 +374,10 @@ export class GoalsService {
                     reachDate: f.reachDate,
                     daysLeft: f.daysLeft,
                     weeklyAllowance: dollars(f.weeklyAllowanceCents),
-                    ways: f.ways.map((w) => ({ category: w.category, weekly: dollars(w.weeklyCents), saves: dollars(w.savesCents) })),
+                    /** Old halving suggestions: always empty now (older app versions show nothing) */
+                    ways: [] as { category: string; weekly: number; saves: number }[],
+                    /** Things they could do, biggest first (short goals only) */
+                    suggestions: f.suggestions.map((w) => ({ kind: w.kind, category: w.category, name: w.name, each: dollars(w.eachCents), saves: dollars(w.savesCents) })),
                     stillToFind: dollars(f.stillToFindCents),
                     /** Short: a date to move it to that gets it there and keeps the other goals where they are */
                     moveTo: f.moveTo,
@@ -395,13 +398,17 @@ export class GoalsService {
             summary: {
                 /** Everyday spending a week that keeps every goal on course */
                 weeklyAllowance: open.length ? Math.min(...open.map((g) => g.weeklyAllowance)) : null,
-                usualWeeklySpend: dollars(pattern.weeklyCents),
-                /** Usual spending outside bills: the typical week of the last 12 */
+                usualWeeklySpend: dollars(pattern.usualWeek?.typicalCents ?? 0),
+                /** Usual spending outside bills, from the spending pattern (null figures while it's still learning) */
                 spending: {
-                    weekly: dollars(pattern.weeklyCents),
-                    fortnightly: dollars(pattern.fortnightlyCents),
-                    monthly: dollars(pattern.monthlyCents),
-                    weeksUsed: pattern.weeksUsed,
+                    status: pattern.status,
+                    weekly: dollars(pattern.usualWeek?.typicalCents ?? Math.round(pattern.planning.perDayCents * 7)),
+                    low: pattern.usualWeek ? dollars(pattern.usualWeek.lowCents) : null,
+                    high: pattern.usualWeek ? dollars(pattern.usualWeek.highCents) : null,
+                    nowAndThenWeekly: dollars(pattern.nowAndThenWeeklyCents),
+                    /** What goals plan with: the top of the usual week plus now-and-then, a week */
+                    planWeekly: dollars(Math.round(pattern.planning.perDayCents * 7)),
+                    weeksUsed: pattern.normalWeeks,
                 },
                 /** Paydays that passed without being confirmed; `counted` while still in the forecast (7 days) */
                 unconfirmedIncome: expected.unconfirmed
@@ -410,8 +417,8 @@ export class GoalsService {
                 historyDays,
                 /** Spent more than came in since the goals' starts: comes off what comes in next before goals get more */
                 toMakeUp: dollars(makeUp),
-                /** Under two weeks of history the numbers are a rough guess */
-                confidence: pattern.confidence,
+                /** Under two normal weeks the numbers are a rough guess */
+                confidence: pattern.planning.rough ? ('low' as const) : ('normal' as const),
             },
         };
     }

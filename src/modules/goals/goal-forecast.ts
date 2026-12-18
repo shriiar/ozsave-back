@@ -4,15 +4,18 @@
 //   + paydays (from the person's pays) and income they've entered for later
 //   + paydays that have passed but aren't confirmed yet, for 7 days (they most likely came)
 //   - their share of bills due on those days
-//   - their usual everyday spending (the typical week: see spending-pattern.ts)
+//   - their usual everyday spending: the top of their usual week, plus now-and-then spending spread out
+//     (see ../spending-pattern/spending-pattern.ts)
 // One-off income (gifts, selling something) is never guessed from the past: only what's entered counts.
 // The forecast leans cautious on purpose: better a pleasant surprise than finding out too late.
 // Goals fill up in deadline order: money goes to the soonest goal until it's covered, then the next.
 // A goal stops collecting on its date, so a goal due sooner only holds back what it will actually get by
 // then: if it falls short, money after its date goes to the next goal. This is the same rule the bars
 // follow (see estimateSinceCheckpoints): looked at on each goal's date, the two give the same amounts.
-// Nothing here ever suggests earning more: when a goal is short we only say by how much, and which
-// flexible spending could cover it.
+// Nothing here ever suggests earning more: when a goal is short we only say by how much, and things the
+// person could actually do: skip one of a habit a week, or one fewer of something occasional before the
+// date. Never a bill, never "spend half".
+
 // "Ready by" is a date the money stays there from (not a payday it's there for a moment before rent takes
 // it back), and "Move the date to …" is only offered for a date that works without making another goal short.
 import { addDays } from '../income/pay-schedule';
@@ -21,10 +24,19 @@ const MS_DAY = 86_400_000;
 const toMs = (key: string) => Date.parse(`${key}T00:00:00.000Z`);
 export const daysBetween = (from: string, to: string) => Math.round((toMs(to) - toMs(from)) / MS_DAY);
 
-/** Spending people can choose to cut back on (rent, groceries and the like aren't). Only costs people add
- *  themselves get here: costs a bill made are left out before (bills are counted on their due days, and
- *  nobody can pay a bill by half), whatever the bill's category. */
-export const FLEXIBLE_CATEGORIES = ['eating_out', 'shopping', 'entertainment', 'travel', 'personal_care', 'subscriptions'];
+/** Habits someone can skip one of a week (rent, groceries and the like aren't). Only costs people add
+ *  themselves get here: costs a bill made are left out before, whatever the bill's category. Subscriptions
+ *  aren't habits: a monthly one logged as a cost gets "Add it as a bill?" instead. */
+export const HABIT_CATEGORIES = ['eating_out', 'shopping', 'entertainment', 'personal_care'];
+/** A habit is something bought at least this many times a usual week */
+export const HABIT_MIN_TIMES = 2;
+/** Occasional spending someone can have one fewer of before a date */
+export const OCCASIONAL_CATEGORIES = ['travel', 'entertainment', 'shopping'];
+/** A suggestion must add at least this much to the goal … */
+export const SUGGESTION_MIN_CENTS = 2_000;
+/** … and at least this share of what's missing */
+export const SUGGESTION_MIN_SHARE = 0.1;
+export const MAX_SUGGESTIONS = 3;
 
 /** Under this many days of history, the averages are only a rough guess */
 export const MIN_HISTORY_DAYS = 14;
@@ -34,6 +46,33 @@ export const UNCONFIRMED_GRACE_DAYS = 7;
 
 export type DayAmount = { day: string; cents: number };
 
+/** A category of the person's spending, as the spending pattern sees it */
+export type SpendHabit = {
+    category: string;
+    kind: 'weekly' | 'now_and_then';
+    /** How many a usual week (weekly) */
+    timesPerWeek: number;
+    /** A single cost (weekly), or one time it happens (now_and_then) */
+    typicalCents: number;
+    /** About every how many weeks (now_and_then) */
+    everyWeeks: number | null;
+    /** The name, when one clearly stands out */
+    topName: string | null;
+};
+
+/** Something the person could do for a short goal */
+export type Suggestion = {
+    /** skip_weekly: "Skip 1 eating out a week (~$15 each)" · one_fewer: "One fewer trip before 3 Mar (~$120)" */
+    kind: 'skip_weekly' | 'one_fewer';
+    category: string;
+    /** Use the name instead of the category when there is one */
+    name: string | null;
+    /** One of them */
+    eachCents: number;
+    /** What it adds to the goal by its date */
+    savesCents: number;
+};
+
 export type ForecastInput = {
     /** 'YYYY-MM-DD' in Australia */
     today: string;
@@ -41,8 +80,8 @@ export type ForecastInput = {
     historyDays: number;
     /** Usual everyday spending (your share, bills left out), per day */
     spendPerDayCents: number;
-    /** The same, per category */
-    spendByCategoryPerDayCents: Record<string, number>;
+    /** Their spending by category, from the spending pattern: what suggestions are made from */
+    habits: SpendHabit[];
     /** Paydays and income entered for later, from today on (see expectedIncome) */
     incomeEvents: DayAmount[];
     /** Your share of bills due, from today on */
@@ -74,9 +113,9 @@ export type GoalForecast = {
     daysLeft: number;
     /** Everyday spending a week that still gets this goal (and the ones due before it) there */
     weeklyAllowanceCents: number;
-    /** Halving these would close the gap, biggest first (short goals only) */
-    ways: { category: string; weeklyCents: number; savesCents: number }[];
-    /** Left after the ways above */
+    /** Things they could do, biggest first (short goals only; each adds at least $20 or a tenth of the gap) */
+    suggestions: Suggestion[];
+    /** Left after the suggestions above */
     stillToFindCents: number;
     /** Short goals: a date to move it to that gets it there without making another goal short (null if none) */
     moveTo: string | null;
@@ -162,6 +201,30 @@ function freeByDay(input: ForecastInput, days: number): number[] {
     return free;
 }
 
+/**
+ * Things someone could do for a goal that's short by `gap`, with `daysLeft` to its date:
+ *  - a habit (bought 2+ times a usual week): skip one a week, priced from their own typical cost
+ *  - something occasional that's due before the date: one fewer
+ * Only ones that add at least $20 and a tenth of the gap, biggest first, at most 3.
+ */
+export function suggestionsFor(habits: SpendHabit[], daysLeft: number, gap: number): Suggestion[] {
+    const weeks = Math.floor(Math.max(0, daysLeft) / 7);
+    const min = Math.max(SUGGESTION_MIN_CENTS, Math.round(gap * SUGGESTION_MIN_SHARE));
+    const out: Suggestion[] = [];
+    for (const h of habits) {
+        if (h.typicalCents <= 0) continue;
+        if (h.kind === 'weekly' && HABIT_CATEGORIES.includes(h.category) && h.timesPerWeek >= HABIT_MIN_TIMES && weeks >= 1) {
+            out.push({ kind: 'skip_weekly', category: h.category, name: h.topName, eachCents: h.typicalCents, savesCents: h.typicalCents * weeks });
+        } else if (h.kind === 'now_and_then' && OCCASIONAL_CATEGORIES.includes(h.category) && h.everyWeeks && daysLeft / 7 >= h.everyWeeks) {
+            out.push({ kind: 'one_fewer', category: h.category, name: h.topName, eachCents: h.typicalCents, savesCents: h.typicalCents });
+        }
+    }
+    return out
+        .filter((w) => w.savesCents >= min)
+        .sort((a, b) => b.savesCents - a.savesCents || (a.category < b.category ? -1 : 1))
+        .slice(0, MAX_SUGGESTIONS);
+}
+
 export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalForecast[] {
     const sorted = sortGoals(goals);
     if (!sorted.length) return [];
@@ -216,7 +279,7 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
             reachDate: null,
             daysLeft,
             weeklyAllowanceCents: 0,
-            ways: [],
+            suggestions: [],
             stillToFindCents: 0,
             moveTo: null,
             perPayCents: null,
@@ -250,30 +313,15 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
         const paysLeft = incomeDays.filter((d) => d <= g.deadline).length;
         const perPayCents = paysLeft ? Math.ceil(e.remaining / paysLeft) : null;
 
-        let ways: GoalForecast['ways'] = [];
+        let suggestions: Suggestion[] = [];
         let stillToFind = 0;
         let gap = 0;
         let moveTo: string | null = null;
         if (e.state === 'short') {
             // What this goal lacks on its date (never more than the goal itself)
             gap = e.remaining - e.forThis;
-            let covered = 0;
-            const candidates = FLEXIBLE_CATEGORIES.map((category) => {
-                const perDay = input.spendByCategoryPerDayCents[category] ?? 0;
-                return {
-                    category,
-                    weeklyCents: Math.round(perDay * 7),
-                    savesCents: Math.round((perDay * Math.max(0, daysLeft)) / 2),
-                };
-            })
-                .filter((w) => w.savesCents >= 500) // at least $5, or it isn't worth saying
-                .sort((a, b) => b.savesCents - a.savesCents);
-            for (const w of candidates) {
-                if (covered >= gap || ways.length >= 3) break;
-                ways.push(w);
-                covered += w.savesCents;
-            }
-            stillToFind = Math.max(0, gap - covered);
+            suggestions = suggestionsFor(input.habits, daysLeft, gap);
+            stillToFind = Math.max(0, gap - suggestions.reduce((a, w) => a + w.savesCents, 0));
 
             // A date to move it to: it gets there, the money stays a week, and no other goal ends up short
             if (reachDate) {
@@ -297,7 +345,7 @@ export function forecastGoals(input: ForecastInput, goals: GoalInput[]): GoalFor
             gapCents: gap,
             reachDate,
             weeklyAllowanceCents: allowance,
-            ways,
+            suggestions,
             stillToFindCents: stillToFind,
             moveTo,
             perPayCents,

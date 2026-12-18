@@ -11,6 +11,7 @@ import { UserAnalyticsSchema } from "src/modules/user-analytics/user-analytics.m
 import { SettlementSchema } from "src/modules/settlement/settlement.model";
 import { AiUsageSchema } from "src/modules/plans/ai-usage.model";
 import { GoalSchema } from "src/modules/goals/goal.model";
+import { SpendingPatternNote, SpendingPatternNoteSchema } from "src/modules/spending-pattern/spending-pattern-note.model";
 
 const models = {
 	'User': {
@@ -41,6 +42,11 @@ const models = {
 	'Goal': {
 		name: 'Goal',
 		schema: GoalSchema
+	},
+
+	'SpendingPatternNote': {
+		name: SpendingPatternNote.name,
+		schema: SpendingPatternNoteSchema
 	},
 
 	'Billing': {

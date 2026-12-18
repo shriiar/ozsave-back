@@ -58,9 +58,12 @@ export const WEEKDAY_PRIOR_WEEKS = 2;
 export const PACE_MARGIN_CENTS = 1_000;
 /** … and this share of what's expected by today (TUNE) */
 export const PACE_MARGIN_SHARE = 0.1;
-/** A category is "above your usual" by at least this much … (TUNE) */
+/** A category is "above your usual" once this week is already past the top of its usual whole week (the
+ *  high end of its range), by at least this much … (TUNE). A whole week, not "by today": one purchase makes
+ *  a category too lumpy to judge by weekday (the usual Thursday Kmart trip isn't "above usual" on
+ *  Thursday). The high end, not the middle: for a category that varies, its bigger weeks are usual too. */
 export const ABOVE_MIN_CENTS = 1_000;
-/** … and at least this many times its usual by today (TUNE) */
+/** … and at least this many times that high end (TUNE) */
 export const ABOVE_TIMES = 1.25;
 /** "Quieter than usual" isn't said before this day of the week (0 = Monday): early in the week is too soon */
 export const QUIETER_FROM_DAY = 3;
@@ -110,6 +113,8 @@ export type PatternCategory = {
     kind: 'weekly' | 'now_and_then';
     /** Usual a week (weekly), or spread over the weeks (now_and_then) */
     weeklyCents: number;
+    /** The high end of a usual week for it (weekly; same as weeklyCents for now_and_then) */
+    weeklyHighCents: number;
     /** How many a usual week (weekly) */
     timesPerWeek: number;
     /** A single cost (weekly), or one time it happens (now_and_then) */
@@ -144,7 +149,8 @@ export type SpendingPattern = {
         spentCents: number;
         expectedByToday: { lowCents: number; highCents: number } | null;
         pace: 'faster' | 'on_track' | 'quieter' | null;
-        above: { category: string; spentCents: number; usualByNowCents: number }[];
+        /** Categories already past the top of their usual whole week, most over first (at most 2); usualCents is the typical week */
+        above: { category: string; spentCents: number; usualCents: number }[];
         oneOffs: { costId: string; name: string; cents: number }[];
         /** Now-and-then spending so far */
         nowAndThenCents: number;
@@ -388,6 +394,7 @@ export function spendingPattern(input: PatternInput): SpendingPattern {
             category: cat,
             kind: 'weekly',
             weeklyCents: Math.round(weightedQuantile(amounts, weights, 0.5)),
+            weeklyHighCents: Math.round(normal.length >= SOLID_NORMAL_WEEKS ? weightedQuantile(amounts, weights, 0.75) : Math.max(...amounts)),
             timesPerWeek: median(counts),
             typicalCents: Math.round(median(all.map((c) => c.cents))),
             everyWeeks: null,
@@ -407,6 +414,7 @@ export function spendingPattern(input: PatternInput): SpendingPattern {
             category: cat,
             kind: 'now_and_then',
             weeklyCents: Math.round(weekly),
+            weeklyHighCents: Math.round(weekly),
             timesPerWeek: 0,
             typicalCents: Math.round(median(happened)),
             everyWeeks: Math.round((counted.length / happened.length) * 10) / 10,
@@ -460,12 +468,11 @@ export function spendingPattern(input: PatternInput): SpendingPattern {
         else pace = 'on_track';
         for (const cat of categories.filter((c) => c.kind === 'weekly')) {
             const spent = thisEveryday.filter((c) => c.category === cat.category).reduce((a, c) => a + c.cents, 0);
-            const usualByNow = cat.weeklyCents * shareByToday;
-            if (spent - usualByNow >= ABOVE_MIN_CENTS && spent >= ABOVE_TIMES * usualByNow) {
-                above.push({ category: cat.category, spentCents: spent, usualByNowCents: Math.round(usualByNow) });
+            if (spent - cat.weeklyHighCents >= ABOVE_MIN_CENTS && spent >= ABOVE_TIMES * cat.weeklyHighCents) {
+                above.push({ category: cat.category, spentCents: spent, usualCents: cat.weeklyCents });
             }
         }
-        above.sort((a, b) => b.spentCents - b.usualByNowCents - (a.spentCents - a.usualByNowCents));
+        above.sort((a, b) => b.spentCents - b.usualCents - (a.spentCents - a.usualCents) || (a.category < b.category ? -1 : 1));
         above.splice(2);
     }
 

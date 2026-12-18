@@ -64,7 +64,7 @@ describe('the usual week', () => {
         expect(p.weeksLooked).toBe(12);
         expect(p.usualWeek).toEqual({ lowCents: 13100, typicalCents: 13100, highCents: 13100 });
         const eating = p.categories.find((c) => c.category === 'eating_out')!;
-        expect(eating).toMatchObject({ kind: 'weekly', weeklyCents: 3600, timesPerWeek: 3, typicalCents: 1200, topName: 'Uber Eats' });
+        expect(eating).toMatchObject({ kind: 'weekly', weeklyCents: 3600, weeklyHighCents: 3600, timesPerWeek: 3, typicalCents: 1200, topName: 'Uber Eats' });
         expect(p.categories.find((c) => c.category === 'groceries')).toMatchObject({ kind: 'weekly', weeklyCents: 7000, timesPerWeek: 1 });
         expect(p.nowAndThenWeeklyCents).toBe(0);
         expect(p.planning).toEqual({ perDayCents: 13100 / 7, rough: false });
@@ -222,7 +222,7 @@ describe('now-and-then spending', () => {
 describe('this week', () => {
     const history = weeksOf(1, 10, samWeek);
 
-    it('spending faster than usual by Thursday, and what is above its usual', () => {
+    it('spending faster than usual by Thursday, and what is already past its usual week', () => {
         const p = run([
             ...history,
             cost(addDays(THIS_MONDAY, 0), 70, 'groceries'),
@@ -232,6 +232,18 @@ describe('this week', () => {
         expect(p.thisWeek.pace).toBe('faster');
         expect(p.thisWeek.above.map((a) => a.category)).toEqual(['eating_out']);
         expect(p.thisWeek.above.length).toBeLessThanOrEqual(2);
+    });
+
+    it('a usual purchase on its usual day is not "above your usual"', () => {
+        // Kmart most Thursdays, ~$20: a $28 trip on Thursday is within a usual week
+        const kmart = weeksOf(1, 10, (n) => [...samWeek(n), cost(addDays(mon(n), 3), n % 2 ? 15 : 25, 'shopping', 'Kmart')]);
+        const p = run([...kmart, ...samWeek(0).filter((c) => c.day <= TODAY), cost(TODAY, 28, 'shopping', 'Kmart')]);
+        expect(p.thisWeek.above).toEqual([]);
+        // but $45 is past her biggest usual shopping week ($25) by more than $10 and a quarter
+        const q = run([...kmart, cost(TODAY, 45, 'shopping', 'Kmart')]);
+        const shopping = q.categories.find((c) => c.category === 'shopping')!;
+        expect(shopping.weeklyHighCents).toBe(2500);
+        expect(q.thisWeek.above).toEqual([{ category: 'shopping', spentCents: 4500, usualCents: shopping.weeklyCents }]);
     });
 
     it('on track when it matches their usual days', () => {

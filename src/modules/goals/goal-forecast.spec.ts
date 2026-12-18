@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { estimateSinceCheckpoints, expectedIncome, forecastGoals, ForecastInput, freeMoneyBy, gainSince } from './goal-forecast';
+import { estimateSinceCheckpoints, expectedIncome, forecastGoals, ForecastInput, freeMoneyBy, gainSince, SpendHabit, suggestionsFor } from './goal-forecast';
 import { paydaysBetween } from '../income/pay-schedule';
 
 // A student: paid $1,800 a fortnight from 18 Dec, $800 rent on the 1st, spends $30 a day ($10 of it eating out)
@@ -10,7 +10,12 @@ const input: ForecastInput = {
     today,
     historyDays: 90,
     spendPerDayCents: 3000,
-    spendByCategoryPerDayCents: { eating_out: 1000, groceries: 1500, shopping: 500 },
+    // Uber Eats 4 times a week at ~$17, a weekly shop, a weekend away every 6 weeks
+    habits: [
+        { category: 'eating_out', kind: 'weekly', timesPerWeek: 4, typicalCents: 1750, everyWeeks: null, topName: 'Uber Eats' },
+        { category: 'groceries', kind: 'weekly', timesPerWeek: 1, typicalCents: 10500, everyWeeks: null, topName: null },
+        { category: 'travel', kind: 'now_and_then', timesPerWeek: 0, typicalCents: 12000, everyWeeks: 6, topName: null },
+    ],
     incomeEvents: pays.map((day) => ({ day, cents: 180000 })),
     billEvents: rentDays.map((day) => ({ day, cents: 80000 })),
 };
@@ -38,15 +43,27 @@ describe('goal forecast', () => {
         expect(f.state).toBe('tight');
     });
 
-    it('is short with the gap, ways to close it from flexible spending, and what is still to find', () => {
+    it('is short with the gap; 9 days is too soon for anything worth suggesting, so it is all still to find', () => {
         const [f] = forecastGoals(input, [{ id: 't', targetCents: 400000, deadline: '2026-12-25', savedCents: 200000 }]);
         expect(f.state).toBe('short');
         expect(f.gapCents).toBe(200000 - 153000);
-        // halving eating out over 9 days: $45 (shopping would save $22.50, and groceries are never suggested)
-        expect(f.ways.map((w) => w.category)).toEqual(['eating_out', 'shopping']);
-        expect(f.ways[0].savesCents).toBe(4500);
-        expect(f.stillToFindCents).toBe(47000 - 4500 - 2250);
+        // skipping one Uber Eats in the one week left adds $17.50: under $20 and a tenth of $470
+        expect(f.suggestions).toEqual([]);
+        expect(f.stillToFindCents).toBe(47000);
         expect(f.projectedCents).toBe(200000 + 153000);
+    });
+
+    it('a short goal further off gets things they could actually do, tied to the goal', () => {
+        // $7,000 by 1 Mar, 75 days away: about $6,150 free by then, so $850 short
+        const [f] = forecastGoals(input, [{ id: 'big', targetCents: 700000, deadline: '2027-03-01', savedCents: 0 }]);
+        expect(f.state).toBe('short');
+        expect(f.gapCents).toBe(85000);
+        // one fewer Uber Eats in each of the 10 whole weeks, and one fewer weekend away (one is due every 6 weeks)
+        expect(f.suggestions).toEqual([
+            { kind: 'skip_weekly', category: 'eating_out', name: 'Uber Eats', eachCents: 1750, savesCents: 17500 },
+            { kind: 'one_fewer', category: 'travel', name: null, eachCents: 12000, savesCents: 12000 },
+        ]);
+        expect(f.stillToFindCents).toBe(f.gapCents - f.suggestions.reduce((a, w) => a + w.savesCents, 0));
     });
 
     it('fills goals in deadline order: the soonest takes the money first', () => {
@@ -233,7 +250,7 @@ describe('what the card says', () => {
         today: T,
         historyDays: 90,
         spendPerDayCents: 2000,
-        spendByCategoryPerDayCents: { eating_out: 1000, groceries: 1000 },
+        habits: [],
         incomeEvents: days(T, 120, 7).map((day) => ({ day, cents: 50000 })),
         billEvents: days('2026-12-21', 120, 7).map((day) => ({ day, cents: 25000 })),
     };
@@ -334,5 +351,49 @@ describe('income not received yet', () => {
         const before = forecastGoals({ ...base, incomeEvents: [...base.incomeEvents, ...expectedIncome([{ day: '2026-12-11', cents: 90000 }], today).events] }, [goal]);
         const after = forecastGoals(base, [{ ...goal, savedCents: 190000 }]);
         expect(after[0].gapCents).toBe(before[0].gapCents);
+    });
+});
+
+describe('suggestions', () => {
+    const h = (o: Partial<SpendHabit>): SpendHabit => ({ category: 'eating_out', kind: 'weekly', timesPerWeek: 3, typicalCents: 1500, everyWeeks: null, topName: null, ...o });
+
+    it('a habit: skip one a week, priced from their own typical cost, over the whole weeks left', () => {
+        expect(suggestionsFor([h({ topName: 'Uber Eats' })], 70, 50000)).toEqual([
+            { kind: 'skip_weekly', category: 'eating_out', name: 'Uber Eats', eachCents: 1500, savesCents: 15000 },
+        ]);
+        // 69 days is 9 whole weeks
+        expect(suggestionsFor([h({})], 69, 50000)[0].savesCents).toBe(13500);
+    });
+
+    it('never groceries, rent or subscriptions, and never something bought once a week', () => {
+        const habits = [
+            h({ category: 'groceries', timesPerWeek: 3 }),
+            h({ category: 'subscriptions', timesPerWeek: 3 }),
+            h({ category: 'rent', timesPerWeek: 3 }),
+            h({ category: 'shopping', timesPerWeek: 1 }),
+        ];
+        expect(suggestionsFor(habits, 70, 50000)).toEqual([]);
+    });
+
+    it('something occasional: one fewer, only if one is due before the date', () => {
+        const trip = h({ category: 'travel', kind: 'now_and_then', timesPerWeek: 0, typicalCents: 12000, everyWeeks: 6 });
+        expect(suggestionsFor([trip], 70, 50000)).toEqual([{ kind: 'one_fewer', category: 'travel', name: null, eachCents: 12000, savesCents: 12000 }]);
+        expect(suggestionsFor([trip], 28, 50000)).toEqual([]);
+    });
+
+    it('nothing under $20, or under a tenth of what is missing', () => {
+        expect(suggestionsFor([h({ typicalCents: 500 })], 21, 10000)).toEqual([]); // $15
+        expect(suggestionsFor([h({})], 70, 300000)).toEqual([]); // $150 of a $3,000 gap
+        expect(suggestionsFor([h({})], 70, 100000)).toHaveLength(1); // $150 of $1,000
+    });
+
+    it('at most 3, biggest first', () => {
+        const habits = [
+            h({ category: 'eating_out', typicalCents: 1500 }),
+            h({ category: 'shopping', typicalCents: 4000 }),
+            h({ category: 'entertainment', typicalCents: 2500 }),
+            h({ category: 'personal_care', typicalCents: 2000 }),
+        ];
+        expect(suggestionsFor(habits, 70, 50000).map((w) => w.category)).toEqual(['shopping', 'entertainment', 'personal_care']);
     });
 });
