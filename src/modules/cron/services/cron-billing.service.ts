@@ -11,6 +11,7 @@ import * as moment from 'moment-timezone';
 import { BillingFrequency } from 'src/modules/billing/billing.interface';
 import { UserCostAnalyticsService } from 'src/modules/user-analytics/services/user-cost-analytics.service';
 import { NotificationService } from 'src/modules/notification/services/notification.service';
+import { inTransaction } from 'src/common/utils/transaction';
 
 @Injectable()
 export class CronBillingService {
@@ -59,133 +60,125 @@ export class CronBillingService {
     }
 
 
-    private async processSingleBilling(billing: BillingDocument, today: moment.Moment) {
-        const session = await this.connection.startSession();
+    private async processSingleBilling(due: BillingDocument, today: moment.Moment) {
         const tz = DEFAULT_TIMEZONE;
 
         try {
-            session.startTransaction();
+            // Run again from the start if it clashes with someone changing this house's balances at the same
+            // moment, so the bill isn't skipped. Everything is read afresh inside, so a rerun starts clean.
+            const result = await inTransaction(this.connection, async (session) => {
+                const billing = await this.billingModel.findById(due._id).session(session);
+                if (!billing || !billing.isActive) return null;
 
-            // Idempotency: if lastRunAt is already today, skip
-            if (
-                billing.lastRunAt &&
-                moment.tz(billing.lastRunAt, tz).isSame(today, 'day')
-            ) {
-                this.logger.warn(
-                    `Billing ${billing._id} already processed for ${today.format(
-                        'YYYY-MM-DD',
-                    )}, skipping`,
+                // Idempotency: if lastRunAt is already today, skip
+                if (billing.lastRunAt && moment.tz(billing.lastRunAt, tz).isSame(today, 'day')) {
+                    this.logger.warn(`Billing ${billing._id} already processed for ${today.format('YYYY-MM-DD')}, skipping`);
+                    return null;
+                }
+
+                this.logger.log(
+                    `Processing billing ${billing._id} for ${billing.house ? `house ${billing.house}` : 'a person (no house)'}`,
                 );
-                await session.abortTransaction();
-                return;
-            }
 
-            this.logger.log(
-                `Processing billing ${billing._id} for ${billing.house ? `house ${billing.house}` : 'a person (no house)'}`,
-            );
+                // Nobody who has left the house is charged. Leaving takes people off the house's bills, but a
+                // bill from before that rule (or one paused when they left) can still list them: they come off
+                // it now, as they would have when they left. If the person who pays has left, it isn't charged.
+                if (billing.house) {
+                    const house = await this.connection
+                        .collection('houses')
+                        .findOne({ _id: new Types.ObjectId(String(billing.house)) }, { projection: { members: 1 }, session });
+                    const members = new Set(((house?.members ?? []) as Types.ObjectId[]).map(String));
+                    if (!members.has(String(billing.paidBy))) {
+                        this.logger.warn(`Billing ${billing._id}: the person who pays isn't in its house; not charged`);
+                        return null;
+                    }
+                    const stillIn = (billing.sharedBy as Types.ObjectId[]).filter((u) => members.has(String(u)));
+                    if (stillIn.length !== billing.sharedBy.length) {
+                        this.logger.warn(`Billing ${billing._id}: ${billing.sharedBy.length - stillIn.length} person(s) who left taken off it`);
+                        billing.sharedBy = stillIn.length ? stillIn : [billing.paidBy as Types.ObjectId];
+                    }
+                }
+                // a bill only for the person who pays it is theirs (no house), like any other cost
+                const ownBill =
+                    billing.sharedBy.length === 1 && new Types.ObjectId(billing.sharedBy[0] as any).equals(billing.paidBy as any);
+                if (ownBill) billing.house = null;
 
-            // 1) Create a Cost for today
-            const cost = new this.costModel({
-                _id: new Types.ObjectId(),
-                name: billing.name,
-                date: today.toDate(),
-                paidBy: billing.paidBy,
-                addedBy: billing.addedBy, // or billing.paidBy, your call
-                updatedBy: billing.addedBy,
-                sharedBy: billing.sharedBy,
-                amountCents: billing.amountCents,
-                category: billing.category,
-                // a bill only for the person who pays it makes a personal cost (no house), like any other cost
-                house:
-                    billing.sharedBy.length === 1 && new Types.ObjectId(billing.sharedBy[0] as any).equals(billing.paidBy as any)
-                        ? null
-                        : billing.house,
-                files: billing.files,
-                notes: billing.notes,
-                // So goals know this is a bill, not spending someone could cut back on
-                billing: billing._id,
+                // 1) Create a Cost for today
+                const cost = new this.costModel({
+                    _id: new Types.ObjectId(),
+                    name: billing.name,
+                    date: today.toDate(),
+                    paidBy: billing.paidBy,
+                    addedBy: billing.addedBy, // or billing.paidBy, your call
+                    updatedBy: billing.addedBy,
+                    sharedBy: billing.sharedBy,
+                    amountCents: billing.amountCents,
+                    category: billing.category,
+                    house: ownBill ? null : billing.house,
+                    files: billing.files,
+                    notes: billing.notes,
+                    // So goals know this is a bill, not spending someone could cut back on
+                    billing: billing._id,
+                });
+
+                await cost.save({ session });
+
+                // 2) Update balances
+                await this.balanceService.applyForAdd(
+                    {
+                        house: cost.house,
+                        paidBy: cost.paidBy,
+                        sharedBy: cost.sharedBy as any,
+                        amountCents: cost.amountCents,
+                    },
+                    session,
+                );
+
+                if (billing.house) {
+                    await this.balanceService.compactHouseBalances(billing.house.toString(), session);
+                }
+
+                // 3) Analytics
+                await this.userCostAnalyticsService.onCostAdd(
+                    {
+                        userId: cost.paidBy,       // analytics tied to payer
+                        houseId: cost.house,
+                        amountCents: cost.amountCents,
+                        category: cost.category,
+                        date: cost.date,
+                    },
+                    session,
+                );
+
+                // 4) Move billing to next run
+                const nextRunMoment = this.computeNextRunDate(billing, tz);
+
+                // Handle endDate: if nextRun is after endDate, deactivate
+                let isActive: boolean = billing.isActive;
+                if (billing.endDate) {
+                    const end = moment.tz(billing.endDate, tz).startOf('day');
+                    if (nextRunMoment.isAfter(end, 'day')) {
+                        isActive = false;
+                        this.logger.log(`Deactivating billing ${billing._id} because endDate reached`);
+                    }
+                }
+
+                billing.lastRunAt = today.toDate();
+                billing.nextRunAt = nextRunMoment.toDate();
+                billing.isActive = isActive;
+                billing.updatedAt = new Date();
+
+                await billing.save({ session });
+                return { cost, billingId: billing._id, nextRunMoment, isActive };
             });
 
-            await cost.save({ session });
-
-            // 2) Update balances
-            await this.balanceService.applyForAdd(
-                {
-                    house: cost.house,
-                    paidBy: cost.paidBy,
-                    sharedBy: cost.sharedBy as any,
-                    amountCents: cost.amountCents,
-                },
-                session,
-            );
-
-            if (billing.house) {
-                await this.balanceService.compactHouseBalances(billing.house.toString(), session);
-            }
-
-            // 3) Analytics
-            // await this.analyticsService.onCostAdd(
-            //     {
-            //         house: cost.house,
-            //         paidBy: cost.paidBy,
-            //         date: cost.date,
-            //         amountCents: cost.amountCents,
-            //     },
-            //     session,
-            // );
-
-            // analytics
-            await this.userCostAnalyticsService.onCostAdd(
-                {
-                    userId: cost.paidBy,       // analytics tied to payer
-                    houseId: cost.house,
-                    amountCents: cost.amountCents,
-                    category: cost.category,
-                    date: cost.date,
-                    // tags: cost.tags ?? [],      // once you add tags to cost
-                    // source: cost.source ?? undefined,
-                },
-                session,
-            );
-
-            // 4) Move billing to next run
-            const nextRunMoment = this.computeNextRunDate(billing, tz);
-
-            // Handle endDate: if nextRun is after endDate, deactivate
-            let isActive = billing.isActive;
-            if (billing.endDate) {
-                const end = moment.tz(billing.endDate, tz).startOf('day');
-                if (nextRunMoment.isAfter(end, 'day')) {
-                    isActive = false;
-                    this.logger.log(
-                        `Deactivating billing ${billing._id} because endDate reached`,
-                    );
-                }
-            }
-
-            billing.lastRunAt = today.toDate();
-            billing.nextRunAt = nextRunMoment.toDate();
-            billing.isActive = isActive;
-            billing.updatedAt = new Date();
-
-            await billing.save({ session });
-
-            await session.commitTransaction();
-            this.notify.billCostCreated(cost as any);
-
+            if (!result) return;
+            this.notify.billCostCreated(result.cost as any);
             this.logger.log(
-                `Billing ${billing._id} processed. Next run at ${nextRunMoment.format(
-                    'YYYY-MM-DD',
-                )}, active=${isActive}`,
+                `Billing ${result.billingId} processed. Next run at ${result.nextRunMoment.format('YYYY-MM-DD')}, active=${result.isActive}`,
             );
         } catch (err) {
-            this.logger.error(
-                `Error while processing billing ${billing._id}: ${err.message}`,
-                err.stack,
-            );
-            await session.abortTransaction();
-        } finally {
-            session.endSession();
+            this.logger.error(`Error while processing billing ${due._id}: ${err.message}`, err.stack);
         }
     }
 

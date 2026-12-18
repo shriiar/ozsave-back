@@ -54,18 +54,34 @@ export class BalanceService {
     await this.setBalance({ mode: 'add', cost: newCost, session });
   }
 
+  /**
+   * Changes to one house's balances take turns. Every change writes to the house first, so two at the
+   * same moment clash here and MongoDB aborts one (it's run again by inTransaction) instead of both
+   * working from the same starting balances: compacting deletes and rewrites every row, and rows one
+   * transaction adds are invisible to the other's delete.
+   */
+  async lockHouse(houseId: IdLike, session?: ClientSession) {
+    if (!houseId || !session) return;
+    await this.connection
+      .collection('houses')
+      .updateOne({ _id: toId(houseId) }, { $inc: { balanceVersion: 1 } }, { session });
+  }
+
   private async setBalance(args: { mode: BalanceMode; cost: CostShape; session?: ClientSession }) {
     const { mode, cost, session } = args;
 
     if (!cost || !cost.sharedBy || cost.sharedBy.length === 0) return;
     if (!Number.isFinite(cost.amountCents) || cost.amountCents <= 0) return;
 
-    const houseId = toId(cost.house);
     const payerId = toId(cost.paidBy);
 
     const sharedIds = cost.sharedBy.map(toId);
     const debtors = sharedIds.filter(u => !isSameId(u, payerId));
     if (debtors.length === 0) return;
+    if (!cost.house) return; // nobody owes anyone outside a house
+
+    const houseId = toId(cost.house);
+    await this.lockHouse(houseId, session);
 
     const factor = mode === 'delete' ? -1 : 1;
 
@@ -146,6 +162,7 @@ export class BalanceService {
 
   async compactHouseBalances(houseId: IdLike, session?: ClientSession) {
     const house = toId(houseId);
+    await this.lockHouse(house, session);
 
     const rows = await this.balanceModel
       .find({ house })

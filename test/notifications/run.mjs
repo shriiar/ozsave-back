@@ -131,7 +131,7 @@ try {
     p = await pushesFrom(async () => must(await addCost('ana', [item('Groceries', 30, 'ana', ['ana', 'bo', 'cy'])]), 'add'));
     check('N6', 'Cost added: everyone sharing it except who added it', to(p) === 'bo,cy', to(p));
     check('N7', 'Wording: who, what, amount and your share', one(p, 'bo')?.title === 'Ana added Groceries' && one(p, 'bo')?.body === '$30.00 · your share $10.00', JSON.stringify(one(p, 'bo')));
-    const groceries = (await db.collection('costs').findOne({ name: 'Groceries' }))._id.toString();
+    const groceries = (await db.collection('costs').findOne({ name: 'Groceries' }, { sort: { _id: -1 } }))._id.toString();
 
     p = await pushesFrom(async () => must(await addCost('bo', [item('Taxi', 20, 'cy', ['bo'])]), 'add taxi'));
     check('N8', 'The payer hears even when not sharing it ("paid by you")', to(p) === 'cy' && one(p, 'cy')?.body === '$20.00 · paid by you', JSON.stringify(p));
@@ -161,7 +161,7 @@ try {
     const start = new Date(Date.now() + 5 * 864e5).toISOString();
     p = await pushesFrom(async () => must(await call(U.ana.token, 'POST', '/billing/add', { name: 'Internet', amount: 90, category: 'utilities', frequency: 'monthly', startDate: start, paidBy: U.ana.id, sharedBy: [U.ana.id, U.bo.id, U.cy.id] }), 'add bill'));
     check('N16', 'Bill added: everyone else on it, with how often', to(p) === 'bo,cy' && one(p, 'bo')?.title === 'Ana added the bill Internet' && one(p, 'bo')?.body === '$90.00 a month · your share $30.00', JSON.stringify(p));
-    const internet = (await db.collection('billings').findOne({ name: 'Internet' }))._id.toString();
+    const internet = (await db.collection('billings').findOne({ name: 'Internet' }, { sort: { _id: -1 } }))._id.toString();
 
     p = await pushesFrom(async () => must(await call(U.bo.token, 'PUT', `/billing/edit/${internet}`, { notes: 'NBN' }), 'bill notes'));
     check('N17', 'Bill notes edit is quiet', p.length === 0, JSON.stringify(p));

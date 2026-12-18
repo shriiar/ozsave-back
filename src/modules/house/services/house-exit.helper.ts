@@ -126,8 +126,8 @@ export async function exitChecklist({ balanceModel, billingModel, houseId, membe
  *  1. Money owing either way blocks it (they can't settle up once they're out).
  *  2. A bill someone else pays that's split with only them blocks it (it would be split with no one).
  * Then every bill they pay goes with them as their own (no house, split with only them; others come off it),
- * and they're taken off the split of running bills others pay; a bill left with only its payer becomes that
- * payer's own. Past costs keep them by name; their balance is zero, so nothing is owed.
+ * and they're taken off the split of every bill others pay (paused and ended ones too); a bill left with only
+ * its payer becomes that payer's own. Past costs keep them by name; their balance is zero, so nothing is owed.
  */
 export async function prepareMemberExit({ balanceModel, billingModel, houseId, memberId, name, session }: ExitArgs) {
     const house = new mongoose.Types.ObjectId(String(houseId));
@@ -159,9 +159,16 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
     //    they never paid. Past costs from those bills stay with the house.
     await billingModel.updateMany({ house, paidBy: member }, { $set: { house: null, sharedBy: [member] } }, { session });
 
-    // Off the split of running bills others pay, so later costs aren't shared with someone who left
-    const running = runningBillsFilter(house);
-    await billingModel.updateMany({ ...running, sharedBy: member }, { $pull: { sharedBy: member } }, { session });
+    // Off the split of every bill others pay, so later costs aren't shared with someone who left. Paused and
+    // ended bills too: either can be resumed or extended later, and would then charge them.
+    await billingModel.updateMany({ house, sharedBy: member }, { $pull: { sharedBy: member } }, { session });
+    // A paused or ended bill split only with them now has nobody on it: it's left to the person who pays it
+    // (a running one like that blocks leaving, above)
+    await billingModel.updateMany(
+        { house, sharedBy: { $size: 0 } },
+        [{ $set: { sharedBy: ['$paidBy'], house: null } }],
+        { session },
+    );
     // A bill now only for the person who pays it is personal, like any other bill only one person is on
     await billingModel.updateMany(
         { house, sharedBy: { $size: 1 }, $expr: { $eq: [{ $arrayElemAt: ['$sharedBy', 0] }, '$paidBy'] } },

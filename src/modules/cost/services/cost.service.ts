@@ -16,6 +16,7 @@ import { BalanceService } from 'src/modules/balance/services/balance.service';
 import { AnalyticsService } from 'src/modules/analytics/services/analytics.service';
 import { UserCostAnalyticsService } from 'src/modules/user-analytics/services/user-cost-analytics.service';
 import { NotificationService } from 'src/modules/notification/services/notification.service';
+import { inTransaction } from 'src/common/utils/transaction';
 
 // convert dollars to cents
 const toCents = (n: number) => Math.round(Number(n.toFixed(2)) * 100);
@@ -460,10 +461,8 @@ export class CostService {
     }
 
     async addCost(body: AddCostDto, user: IUser) {
-        const session = await this.connection.startSession();
-        try {
-            session.startTransaction();
-
+        // run again from the start if it clashes with another change to this house's balances
+        const created = await inTransaction(this.connection, async (session) => {
             const me = new Types.ObjectId(user._id);
             const created: any[] = [];
             for (const cost of body.costs) {
@@ -538,22 +537,13 @@ export class CostService {
 
             // optional: compact once per request
             if (user.house) await this.balanceService.compactHouseBalances(user.house, session);
-
-            await session.commitTransaction();
-            this.notify.costsAdded(user, created);
-        } catch (error) {
-            await session.abortTransaction();
-            throw error;
-        } finally {
-            session.endSession();
-        }
+            return created;
+        });
+        this.notify.costsAdded(user, created);
     }
 
     async editCost(costId: string, body: EditCostDto, user: IUser) {
-        const session = await this.connection.startSession();
-        try {
-            session.startTransaction();
-
+        const { before, cost } = await inTransaction(this.connection, async (session) => {
             const cost = await this.costModel.findOne(costScope(costId, user)).session(session);
             if (!cost) throw new Error('Invalid request');
             if (!canChangeShared(cost as any, user)) throw new Error(NOT_YOURS_TO_CHANGE);
@@ -716,23 +706,14 @@ export class CostService {
                 session,
                 false
             );
-
-            await session.commitTransaction();
-            this.notify.costEdited(user, before, cost as any);
-            return cost;
-        } catch (error) {
-            await session.abortTransaction();
-            throw error;
-        } finally {
-            session.endSession();
-        }
+            return { before, cost };
+        });
+        this.notify.costEdited(user, before, cost as any);
+        return cost;
     }
 
     async deleteCost(costId: string, user: IUser) {
-        const session = await this.connection.startSession();
-        try {
-            session.startTransaction();
-
+        const deleted = await inTransaction(this.connection, async (session) => {
             // get the doc first so we can reverse its effect
             const existing = await this.costModel.findOne(costScope(costId, user)).session(session);
             if (!existing) throw new Error('Invalid request');
@@ -788,15 +769,9 @@ export class CostService {
                 session,
                 false
             );
-
-            await session.commitTransaction();
-            this.notify.costDeleted(user, deleted as any);
-        } catch (error) {
-            await session.abortTransaction();
-            throw error;
-        } finally {
-            session.endSession();
-        }
+            return deleted;
+        });
+        this.notify.costDeleted(user, deleted as any);
     }
 
     // get unique user ids

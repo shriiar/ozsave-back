@@ -15,6 +15,7 @@ import { IUser } from 'src/modules/users/user/users.interface';
 import { User } from 'src/modules/users/user/users.model';
 import { AddSettlementDto, EditSettlementDto } from '../settlement.validation';
 import { toCents } from 'src/utils';
+import { inTransaction } from 'src/common/utils/transaction';
 import { SETTLEMENT_STATUS, Settlement } from '../settlement.model';
 import { Balance } from 'src/modules/balance/balance.model';
 
@@ -145,9 +146,7 @@ export class SettlementService {
             return;
         }
 
-        const session = await this.connection.startSession();
-        try {
-            session.startTransaction();
+        const deleted = await inTransaction(this.connection, async (session) => {
             const houseDoc = await this.houseModel.findById(user.house).select({ members: 1 }).session(session).lean();
             const gone = await formerMembers(this.connection, (houseDoc?.members ?? []) as Types.ObjectId[], [existing.fromUser as any, existing.toUser as any], session);
             if (gone.length) throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this payment can't be deleted any more.`);
@@ -159,14 +158,9 @@ export class SettlementService {
                 session,
             );
             await this.balanceService.compactHouseBalances(user.house, session);
-            await session.commitTransaction();
-            this.notify.settlementDeleted(user, deleted.toUser as any, Number(deleted.amountCents));
-        } catch (error) {
-            await session.abortTransaction();
-            throw error;
-        } finally {
-            session.endSession();
-        }
+            return deleted;
+        });
+        this.notify.settlementDeleted(user, deleted.toUser as any, Number(deleted.amountCents));
     }
 
     /* ---------------------- the person being paid ---------------------- */
@@ -174,9 +168,9 @@ export class SettlementService {
     /** Accepting is what changes the balance. */
     async acceptSettlement(settlementId: string, user: IUser) {
         const me = oid(user._id);
-        const session = await this.connection.startSession();
-        try {
-            session.startTransaction();
+        // Two taps at once, or a cost added at the same moment, clash; the clashing one is run again from the
+        // start, and a second tap then finds the payment already accepted.
+        const s = await inTransaction(this.connection, async (session) => {
             // claim it in one step so two taps can't both apply it
             const s = await this.settlementModel.findOneAndUpdate(
                 { _id: oid(settlementId), house: oid(user.house), toUser: me, status: SETTLEMENT_STATUS.pending },
@@ -199,20 +193,10 @@ export class SettlementService {
                 session,
             );
             await this.balanceService.compactHouseBalances(user.house, session);
-            await session.commitTransaction();
-
-            this.notify.settlementAccepted(user, s.fromUser as any, s.amountCents);
             return s;
-        } catch (error) {
-            await session.abortTransaction();
-            // tapped twice: the other tap is already handling it
-            if (error?.code === 112 || error?.hasErrorLabel?.('TransientTransactionError')) {
-                throw new Error('This payment is no longer waiting for you. Refresh and try again.');
-            }
-            throw error;
-        } finally {
-            session.endSession();
-        }
+        });
+        this.notify.settlementAccepted(user, s.fromUser as any, s.amountCents);
+        return s;
     }
 
     /** Rejecting leaves balances alone; the payer can change it and send it again, or cancel it. */

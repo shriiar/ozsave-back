@@ -1,6 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
     ArrayMinSize,
+    ArrayUnique,
+    Max,
     IsArray,
     IsMongoId,
     IsNotEmpty,
@@ -53,6 +55,7 @@ class CostItemDto {
     @ApiProperty({ example: 2.5 })
     @IsNumber({}, { message: 'Amount must be a number' })
     @Min(0.01, { message: 'Amount must be greater than 0' })
+    @Max(1000000, { message: 'Amount must be at most $1,000,000' })
     @IsNotEmpty({ message: 'Amount is required' })
     amount: number;
 
@@ -76,6 +79,7 @@ class CostItemDto {
     })
     @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
+    @ArrayUnique({ message: 'Each person can be on the split only once' })
     @ArrayMinSize(1, { message: 'At least one user must be included in sharedBy' })
     @IsMongoId({ each: true, message: 'Each ID in sharedBy must be a valid Mongo ID' })
     sharedBy?: string[];
@@ -151,6 +155,7 @@ export class EditCostDto {
     @ApiProperty({ example: 2.5, required: false })
     @IsNumber({}, { message: 'Amount must be a number' })
     @Min(0.01, { message: 'Amount must be greater than 0' })
+    @Max(1000000, { message: 'Amount must be at most $1,000,000' })
     @IsOptional()
     amount: number;
 
@@ -174,6 +179,7 @@ export class EditCostDto {
     })
     @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
+    @ArrayUnique({ message: 'Each person can be on the split only once' })
     @ArrayMinSize(1, { message: 'At least one user must be included in sharedBy' })
     @IsMongoId({ each: true, message: 'Each ID in sharedBy must be a valid Mongo ID' })
     sharedBy: string[] | Types.ObjectId[];

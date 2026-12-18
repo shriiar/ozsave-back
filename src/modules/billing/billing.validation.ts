@@ -1,6 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
     ArrayMinSize,
+    ArrayUnique,
+    Max,
     IsArray,
     IsEnum,
     IsMongoId,
@@ -60,6 +62,7 @@ export class AddBillingDto {
     @ApiProperty({ example: 2.99 })
     @IsNumber({}, { message: 'Amount must be a number' })
     @Min(0.01, { message: 'Amount must be greater than 0' })
+    @Max(1000000, { message: 'Amount must be at most $1,000,000' })
     @IsNotEmpty({ message: 'Amount is required' })
     amount: number;
 
@@ -109,6 +112,7 @@ export class AddBillingDto {
     })
     @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
+    @ArrayUnique({ message: 'Each person can be on the split only once' })
     @ArrayMinSize(1, {
         message: 'At least one user must be included in sharedBy',
     })
@@ -158,6 +162,7 @@ export class EditBillingDto {
     @IsOptional()
     @IsNumber({}, { message: 'Amount must be a number' })
     @Min(0.01, { message: 'Amount must be greater than 0' })
+    @Max(1000000, { message: 'Amount must be at most $1,000,000' })
     amount?: number;
 
     @IsEnum(CostCategory)
@@ -200,6 +205,7 @@ export class EditBillingDto {
     })
     @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
+    @ArrayUnique({ message: 'Each person can be on the split only once' })
     @ArrayMinSize(1, { message: 'At least one user must be included in sharedBy' })
     @IsMongoId({
         each: true,

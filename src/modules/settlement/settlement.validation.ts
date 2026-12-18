@@ -1,11 +1,12 @@
 import { ApiProperty } from "@nestjs/swagger";
-import { IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from "class-validator";
+import { IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Max, Min } from "class-validator";
 
 export class AddSettlementDto {
 
     @ApiProperty({ example: 2.5 })
     @IsNumber({}, { message: 'Amount must be a number' })
     @Min(0.01, { message: 'Amount must be greater than 0' })
+    @Max(1000000, { message: 'Amount must be at most $1,000,000' })
     @IsNotEmpty({ message: 'Amount is required' })
     amount: number;
 
@@ -25,6 +26,7 @@ export class EditSettlementDto {
     @ApiProperty({ example: 2.5 })
     @IsNumber({}, { message: 'Amount must be a number' })
     @Min(0.01, { message: 'Amount must be greater than 0' })
+    @Max(1000000, { message: 'Amount must be at most $1,000,000' })
     @IsOptional()
     amount?: number;
 
