@@ -190,17 +190,23 @@ export class SpendingPatternService {
 
     /* ---------- Add Cost name hints ---------- */
 
-    /** Names the person has typed before, most used first, each with the category they usually give it */
+    /** Names the person has typed before, most used first, each with the category they usually give it.
+     *  Bill payments are left out (made by a bill, or named like one): bills aren't logged as costs. */
     async costNames(user: IUser) {
         const me = new Types.ObjectId(String(user._id));
-        const rows = await this.costModel
-            .find({ addedBy: me, date: { $gte: dayKeyToDate(addDays(todayKey(), -NAME_DAYS)) } })
-            .select({ name: 1, category: 1, date: 1 })
-            .sort({ date: -1 })
-            .limit(2000)
-            .lean<{ name: string; category: string; date: Date }[]>();
+        const [rows, bills] = await Promise.all([
+            this.costModel
+                .find({ addedBy: me, date: { $gte: dayKeyToDate(addDays(todayKey(), -NAME_DAYS)) } })
+                .select({ name: 1, category: 1, date: 1, billing: 1 })
+                .sort({ date: -1 })
+                .limit(2000)
+                .lean<{ name: string; category: string; date: Date; billing?: unknown }[]>(),
+            this.billingModel.find({ sharedBy: me }).select({ name: 1 }).lean<{ name: string }[]>(),
+        ]);
+        const isFromBill = billCostTest(bills);
         const byName = new Map<string, { count: number; last: number; spellings: Map<string, number>; categories: Map<string, number> }>();
         for (const r of rows) {
+            if (isFromBill(r)) continue;
             const key = normalizeName(r.name);
             if (!key) continue;
             if (!byName.has(key)) byName.set(key, { count: 0, last: new Date(r.date).getTime(), spellings: new Map(), categories: new Map() });
