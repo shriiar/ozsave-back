@@ -192,6 +192,33 @@ describe('one-offs', () => {
         expect([...flagged.values()].map((o) => o.category)).toEqual(['travel']);
     });
 
+    it('two big tuition instalments are one-offs, not the usual cost of education', () => {
+        const flagged = findOneOffs([
+            cost(mon(11), 2250, 'education', 'Tuition fees'),
+            cost(addDays(mon(11), 1), 25, 'education', 'Assignment'),
+            cost(mon(7), 2250, 'education', 'Tuition fees'),
+        ]);
+        expect([...flagged.values()].map((o) => o.cents)).toEqual([225000, 225000]);
+    });
+
+    it('…and they do not become a $2,250 usual week', () => {
+        const costs = [
+            ...weeksOf(1, 10, samWeek),
+            cost(addDays(mon(9), 2), 2250, 'education', 'Tuition fees'),
+            cost(addDays(mon(9), 3), 25, 'education', 'Assignment'),
+            cost(addDays(mon(5), 2), 2250, 'education', 'Tuition fees'),
+        ];
+        const p = run(costs);
+        expect(p.oneOffs.map((o) => o.name)).toEqual(['Tuition fees', 'Tuition fees']);
+        expect(p.usualWeek!.highCents).toBeLessThan(20_000);
+        expect(p.planning.perDayCents * 7).toBeLessThan(20_000);
+    });
+
+    it('a big amount seen every week is their usual, not a one-off', () => {
+        const shops = [1, 2, 3, 4, 5].map((n) => cost(mon(n), 450, 'groceries', 'Costco'));
+        expect(findOneOffs([...shops, cost(mon(2), 30, 'groceries', 'Coles')]).size).toBe(0);
+    });
+
     it('rent logged by hand is never a one-off', () => {
         expect(findOneOffs([cost(TODAY, 900, 'rent')]).size).toBe(0);
     });

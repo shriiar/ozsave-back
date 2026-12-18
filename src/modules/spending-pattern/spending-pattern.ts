@@ -29,6 +29,10 @@ export const ONE_OFF_MIN_CENTS = 20_000;
 export const ONE_OFF_TIMES_TYPICAL = 3;
 /** … or, with fewer than 3 costs in the category to compare with, at least this much (TUNE) */
 export const ONE_OFF_ALONE_CENTS = 40_000;
+/** Costs within this share of each other are "the same amount" (a second tuition instalment, two flights) (TUNE) … */
+export const ONE_OFF_ALIKE_SHARE = 0.1;
+/** … and a big amount seen fewer than this many times isn't what a usual cost in its category looks like (TUNE) */
+export const ONE_OFF_ALIKE_MAX = 2;
 /** Fixed costs are never one-offs: a first rent payment logged by hand is not a splurge */
 export const NEVER_ONE_OFF = ['rent', 'utilities', 'insurance'];
 /** A normal week has at least half the person's usual number of costs (TUNE) … */
@@ -209,7 +213,12 @@ export function weightedQuantile(values: number[], weights: number[], q: number)
     return pairs[pairs.length - 1][0];
 }
 
-/** Big buys the person didn't say to count. A choice the person made always wins. */
+/**
+ * Big buys the person didn't say to count. A choice the person made always wins.
+ * "Typical" is the category's other costs. A big amount seen only once or twice (two tuition instalments
+ * of $2,250 next to a $25 assignment) is left out of what it's compared with, or it would make itself look
+ * typical. Seen 3+ times, it is the usual cost there (a big weekly shop).
+ */
 export function findOneOffs(costs: PatternCost[], choices: OneOffChoice[] = []): Map<string, PatternOneOff> {
     const chosen = new Map(choices.map((c) => [c.costId, c.counted]));
     const byCategory = new Map<string, number[]>();
@@ -222,7 +231,9 @@ export function findOneOffs(costs: PatternCost[], choices: OneOffChoice[] = []):
         const choice = chosen.get(c.id);
         let big = false;
         if (!NEVER_ONE_OFF.includes(c.category) && c.cents >= ONE_OFF_MIN_CENTS) {
-            const others = byCategory.get(c.category)!;
+            const all = byCategory.get(c.category)!;
+            const alike = (x: number) => Math.abs(x - c.cents) <= c.cents * ONE_OFF_ALIKE_SHARE;
+            const others = all.filter(alike).length <= ONE_OFF_ALIKE_MAX ? all.filter((x) => !alike(x)) : all;
             big = others.length >= 3 ? c.cents >= ONE_OFF_TIMES_TYPICAL * median(others) : c.cents >= ONE_OFF_ALONE_CENTS;
         }
         // Said "one-off" about something we didn't flag: still a one-off
