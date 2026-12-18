@@ -2,7 +2,6 @@ import { ApiProperty } from '@nestjs/swagger';
 import {
     ArrayMinSize,
     IsArray,
-    IsBoolean,
     IsEnum,
     IsMongoId,
     IsNotEmpty,
@@ -17,6 +16,7 @@ import {
 import { Type } from 'class-transformer';
 import { Types } from 'mongoose';
 import { CostCategory } from '../cost/cost.interface';
+import { StrictBoolean } from '../../common/decorators/strict-boolean.decorator';
 
 // Keep enum consistent with your Billing schema
 export enum BillingFrequency {
@@ -138,8 +138,7 @@ export class AddBillingDto {
         required: false,
         description: 'Set false to create it as paused. Defaults to true.',
     })
-    @IsOptional()
-    @IsBoolean({ message: 'isActive must be a boolean value' })
+    @StrictBoolean({ optional: true, message: 'isActive must be a boolean value' })
     isActive?: boolean;
 }
 
@@ -183,8 +182,7 @@ export class EditBillingDto {
         required: false,
         description: 'Set to false to pause the subscription',
     })
-    @IsOptional()
-    @IsBoolean({ message: 'isActive must be a boolean value' })
+    @StrictBoolean({ optional: true, message: 'isActive must be a boolean value' })
     isActive?: boolean;
 
     @ApiProperty({

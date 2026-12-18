@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsBoolean, IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { StrictBoolean } from '../../common/decorators/strict-boolean.decorator';
 
 export class PushTokenDto {
     @ApiProperty({ example: 'ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]', required: true })
@@ -24,6 +25,6 @@ export class RemovePushTokenDto {
 
 export class NotificationSettingsDto {
     @ApiProperty({ example: true, required: true })
-    @IsBoolean()
+    @StrictBoolean()
     enabled: boolean;
 }

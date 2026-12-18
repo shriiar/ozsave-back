@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { IsBoolean, IsIn, IsNumber, IsOptional, Max, Min } from 'class-validator';
+import { IsIn, IsNumber, IsOptional, Max, Min } from 'class-validator';
+import { StrictBoolean } from '../../common/decorators/strict-boolean.decorator';
 
 export class WeekAnswerDto {
     @ApiProperty({ enum: ['quiet', 'missed', 'added'], description: 'Quiet week / Missed some / Add what I missed' })
@@ -16,8 +16,6 @@ export class WeekAnswerDto {
 
 export class OneOffChoiceDto {
     @ApiProperty({ description: 'true: count it as usual spending · false: keep it as a one-off' })
-    // Checked as sent: the global implicit conversion would turn any text, even "false", into true
-    @Transform(({ obj, key }) => obj[key])
-    @IsBoolean({ message: 'counted must be true or false' })
+    @StrictBoolean({ message: 'counted must be true or false' })
     counted: boolean;
 }

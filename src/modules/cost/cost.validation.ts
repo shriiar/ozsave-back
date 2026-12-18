@@ -2,7 +2,6 @@ import { ApiProperty } from '@nestjs/swagger';
 import {
     ArrayMinSize,
     IsArray,
-    IsBoolean,
     IsMongoId,
     IsNotEmpty,
     IsNumber,
@@ -20,6 +19,7 @@ import {
 import { Type } from 'class-transformer';
 import { Types } from 'mongoose';
 import { CostCategory } from './cost.interface';
+import { StrictBoolean } from '../../common/decorators/strict-boolean.decorator';
 
 class FileDto {
     @ApiProperty({ example: 'file_123' })
@@ -128,7 +128,7 @@ function ValidateItemLengthBasedOnCategory(validationOptions?: ValidationOptions
 
 export class AddCostDto {
     @ApiProperty({ example: true })
-    @IsBoolean({ message: 'Categorized must be a boolean value' })
+    @StrictBoolean({ message: 'Categorized must be a boolean value' })
     categorized: boolean;
 
     @ApiProperty({ type: [CostItemDto] })

@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { StrictBoolean } from '../../common/decorators/strict-boolean.decorator';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_AMOUNT = 1_000_000;
@@ -54,7 +55,7 @@ export class EditGoalDto {
     icon?: string | null;
 
     @ApiProperty({ required: false, description: 'Reached but not bought yet: stop asking' })
-    @IsOptional() @IsBoolean()
+    @StrictBoolean({ optional: true })
     notYet?: boolean;
 }
 
@@ -76,6 +77,6 @@ export class GoalMoreTimeDto {
 /** "Close this goal" */
 export class CloseGoalDto {
     @ApiProperty({ example: true, description: 'true: they still have the money (it goes to their other goals); false: they spent it' })
-    @IsBoolean({ message: 'Say whether you still have the money' })
+    @StrictBoolean({ message: 'Say whether you still have the money' })
     kept: boolean;
 }
