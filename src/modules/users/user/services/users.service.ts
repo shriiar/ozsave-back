@@ -249,7 +249,8 @@ async getProfile(user: IFullUser) {
 			await this.billingModel.deleteMany({ house: null, paidBy: myId }, { session });
 			await model('UserAnalytics')?.deleteMany({ user: myId }, { session });
 			await model('HouseJoinRequest')?.deleteMany({ user: myId }, { session });
-			await model('AiUsage')?.deleteMany({ user: myId }, { session });
+			// Scan counts from the old daily limit (no model any more; the rows expire on their own within 90 days)
+			await this.connection.collection('aiusages').deleteMany({ user: myId }, { session });
 
 			// The account: a name only, signed out everywhere, never found again by email, Apple or Google
 			await this.userModel.updateOne(

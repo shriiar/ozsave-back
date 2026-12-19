@@ -9,7 +9,6 @@ import { IncomeSchema } from "src/modules/income/income.model";
 import { PaySchema } from "src/modules/income/pay.model";
 import { UserAnalyticsSchema } from "src/modules/user-analytics/user-analytics.model";
 import { SettlementSchema } from "src/modules/settlement/settlement.model";
-import { AiUsageSchema } from "src/modules/plans/ai-usage.model";
 import { GoalSchema } from "src/modules/goals/goal.model";
 import { SpendingPatternNote, SpendingPatternNoteSchema } from "src/modules/spending-pattern/spending-pattern-note.model";
 
@@ -74,10 +73,6 @@ const models = {
 		schema: HouseJoinRequestSchema
 	},
 
-	'AiUsage': {
-		name: 'AiUsage',
-		schema: AiUsageSchema
-	}
 }
 
 export const getAllSchema = (): ModelDefinition[] => {
