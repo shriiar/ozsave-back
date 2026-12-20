@@ -8,6 +8,7 @@ import { Balance } from 'src/modules/balance/balance.model';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { User } from 'src/modules/users/user/users.model';
 import { Billing } from 'src/modules/billing/billing.model';
+import { Cost } from 'src/modules/cost/cost.model';
 import { BillingFrequency } from 'src/modules/billing/billing.interface';
 import { Income, IncomeStatus } from 'src/modules/income/income.model';
 import { Pay } from 'src/modules/income/pay.model';
@@ -33,6 +34,7 @@ export class UserAnalyticsService {
     @InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
     @InjectModel(User.name) private readonly userModel: Model<User>,
     @InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
+    @InjectModel(Cost.name) private readonly costModel: Model<Cost>,
     @InjectModel(Income.name) private readonly incomeModel: Model<Income>,
     @InjectModel(Pay.name) private readonly payModel: Model<Pay>,
     @InjectConnection() private readonly connection: mongoose.Connection,
@@ -1070,67 +1072,27 @@ export class UserAnalyticsService {
   }
 
   // -------------------- Billing savings planner --------------------
-  private getBillingOccurrencesThisMonth(
-    billing: any,
-    monthStart: DateTime,
-    monthEnd: DateTime,
-    today: DateTime,
-    tz: string,
-    shareCents: number = billing.amountCents,
-  ): Array<{ name: string; category: string; frequency: string; date: string; amount: number; amountCents: number; totalAmount: number; status: 'ran' | 'upcoming' }> {
-    const results: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
+  /** Your part of a bill or cost, split evenly between the people sharing it; nothing if you aren't one of them */
+  private shareOf(x: { amountCents: number; sharedBy?: any[] }, userId: any): number {
+    const sharers = (x.sharedBy ?? []).map(String);
+    return sharers.includes(String(userId)) ? Math.round((x.amountCents || 0) / sharers.length) : 0;
+  }
 
-    // amount / amountCents are YOUR share (what the planner budgets for); totalAmount is the whole bill
-    const addOcc = (dt: DateTime, status: 'ran' | 'upcoming') => {
-      results.push({
-        name: billing.name,
-        category: billing.category,
-        frequency: billing.frequency,
-        date: this.toDayKey(dt),
-        amount: this.toDollars(shareCents),
-        amountCents: shareCents,
-        totalAmount: this.toDollars(billing.amountCents),
-        status,
-      });
-    };
-
-    const nextRun = DateTime.fromJSDate(new Date(billing.nextRunAt), { zone: tz }).startOf('day');
-    const lastRun = billing.lastRunAt
-      ? DateTime.fromJSDate(new Date(billing.lastRunAt), { zone: tz }).startOf('day')
-      : null;
-
+  /** The days an active bill is still due in a month. What was already paid comes from the costs it made. */
+  private upcomingBillDays(billing: any, monthStart: DateTime, monthEnd: DateTime, tz: string): string[] {
+    const days: string[] = [];
+    let cur = DateTime.fromJSDate(new Date(billing.nextRunAt), { zone: tz }).startOf('day');
     if (billing.frequency === BillingFrequency.weekly) {
-      // "Ran": walk backwards from lastRunAt to collect all weekly runs within this month
-      if (lastRun) {
-        let cur = lastRun;
-        while (cur >= monthStart) {
-          if (cur <= monthEnd) addOcc(cur, 'ran');
-          cur = cur.minus({ weeks: 1 });
-        }
-      }
-
-      // "Upcoming": walk forwards from nextRunAt to collect all scheduled runs within this month
-      let cur = nextRun;
       while (cur < monthStart) cur = cur.plus({ weeks: 1 });
       while (cur <= monthEnd) {
-        addOcc(cur, 'upcoming');
+        days.push(this.toDayKey(cur));
         cur = cur.plus({ weeks: 1 });
       }
-    } else {
-      // Monthly or yearly: at most one occurrence per month
-
-      // "Ran": lastRunAt fell within this month
-      if (lastRun && lastRun >= monthStart && lastRun <= monthEnd) {
-        addOcc(lastRun, 'ran');
-      }
-
-      // "Upcoming": nextRunAt falls within this month
-      if (nextRun >= monthStart && nextRun <= monthEnd) {
-        addOcc(nextRun, 'upcoming');
-      }
+    } else if (cur >= monthStart && cur <= monthEnd) {
+      // Monthly or yearly: at most once a month
+      days.push(this.toDayKey(cur));
     }
-
-    return results;
+    return days;
   }
 
   /** One doc per day: adds up the numbers of the house row and the person's own (income) row. */
@@ -1162,7 +1124,8 @@ export class UserAnalyticsService {
     const monthStart = anchor.startOf('month');
     const monthEnd = anchor.endOf('month').startOf('day');
 
-    const [billings, analyticsDocs] = await Promise.all([
+    const me = new Types.ObjectId(user._id);
+    const [billings, paidCosts, analyticsDocs] = await Promise.all([
       this.billingModel
         .find({
           house: { $in: [user.house ?? null, null] }, // house bills + your personal bills (filtered to you below)
@@ -1170,9 +1133,20 @@ export class UserAnalyticsService {
           // Only bills you're part of (same as the Bills page): ones you share in or pay for
           $and: [
             { $or: [{ endDate: null }, { endDate: { $gte: monthStart.toJSDate() } }] },
-            { $or: [{ sharedBy: new Types.ObjectId(user._id) }, { paidBy: new Types.ObjectId(user._id) }] },
+            { $or: [{ sharedBy: me }, { paidBy: me }] },
           ],
         })
+        .lean(),
+      // What bills were really paid this month: each payment is a cost linked to its bill. A bill only keeps
+      // its latest run, so that can't say what an earlier month paid (or at what price, or split how).
+      this.costModel
+        .find({
+          billing: { $ne: null },
+          sharedBy: me,
+          house: { $in: [user.house ?? null, null] },
+          date: { $gte: monthStart.toJSDate(), $lt: monthEnd.plus({ days: 1 }).toJSDate() },
+        })
+        .select({ name: 1, category: 1, date: 1, amountCents: 1, sharedBy: 1, billing: 1 })
         .lean(),
       this.analyticsModel
         .find({
@@ -1201,20 +1175,35 @@ export class UserAnalyticsService {
     }
     const monthIncomeCents = mtdManualCents + toComeCents + notConfirmedCents;
 
-    const ran: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
-    const upcoming: ReturnType<typeof this.getBillingOccurrencesThisMonth> = [];
+    // A paid bill may since have been paused, ended or deleted: look up how often it repeats on its own
+    const paidBills = await this.billingModel
+      .find({ _id: { $in: (paidCosts as any[]).map((c) => c.billing) } })
+      .select({ frequency: 1 })
+      .lean();
+    const frequencyOf = new Map(paidBills.map((b: any) => [String(b._id), String(b.frequency)]));
 
-    for (const b of billings as any[]) {
-      // Your share, as on the Bills page: split evenly between the people sharing it; nothing if you only pay it
-      const sharers = (b.sharedBy ?? []).map(String);
-      const shareCents = sharers.includes(String(user._id)) ? Math.round(b.amountCents / sharers.length) : 0;
-      if (shareCents <= 0) continue;
-      const occs = this.getBillingOccurrencesThisMonth(b, monthStart, monthEnd, today, tz, shareCents);
-      for (const occ of occs) {
-        if (occ.status === 'ran') ran.push(occ);
-        else upcoming.push(occ);
-      }
-    }
+    // amount / amountCents are YOUR share (what the planner budgets for); totalAmount is the whole bill
+    const occurrence = (x: any, frequency: string, date: string, status: 'ran' | 'upcoming') => {
+      const amountCents = this.shareOf(x, user._id);
+      return {
+        name: x.name as string,
+        category: x.category as string,
+        frequency,
+        date,
+        amount: this.toDollars(amountCents),
+        amountCents,
+        totalAmount: this.toDollars(x.amountCents),
+        status,
+      };
+    };
+    const ran = (paidCosts as any[])
+      .map((c) =>
+        occurrence(c, frequencyOf.get(String(c.billing)) ?? '', this.toDayKey(DateTime.fromJSDate(new Date(c.date), { zone: tz })), 'ran'),
+      )
+      .filter((x) => x.amountCents > 0);
+    const upcoming = (billings as any[])
+      .flatMap((b) => this.upcomingBillDays(b, monthStart, monthEnd, tz).map((day) => occurrence(b, b.frequency, day, 'upcoming')))
+      .filter((x) => x.amountCents > 0);
 
     const ranCents = ran.reduce((s, x) => s + x.amountCents, 0);
     const upcomingCents = upcoming.reduce((s, x) => s + x.amountCents, 0);
