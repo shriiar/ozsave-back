@@ -1,12 +1,14 @@
 // src/modules/house/services/house-exit.helper.ts
 //
 // Shared rules for someone leaving a house, whether the admin removes them or they leave themselves.
-// Once someone is out they can't settle up (settling needs both people in the house) and bills can't
-// charge them, so money and bills are sorted out first. Loans don't matter here: they aren't part of the
-// house, and stay with both people after one of them leaves.
+// Leaving means being on your own: nothing ties you to the people in the house any more. Bills can't charge
+// someone who left, so those are sorted out first. Money still owed either way doesn't stop anyone leaving:
+// it becomes loans, one private copy each, and loans with housemates split into a copy each too
+// (see loan-split.helper).
 import mongoose, { ClientSession, Model, Types } from 'mongoose';
 import { Balance } from 'src/modules/balance/balance.model';
 import { Billing } from 'src/modules/billing/billing.model';
+import { leftoverLoan, splitSharedLoan } from 'src/modules/loan/loan-split.helper';
 
 type ExitArgs = {
     balanceModel: Model<Balance>;
@@ -66,16 +68,24 @@ export async function exitBlockers({ balanceModel, billingModel, houseId, member
 
 export type ExitStep = { key: 'settle' | 'bills' | 'admin'; done: boolean; title: string; items: string[] };
 
+/** Loans both people are on (not someone outside the app), with this member on one side */
+function sharedLoansFilter(member: Types.ObjectId) {
+    return { lender: { $ne: null }, borrower: { $ne: null }, $or: [{ lender: member }, { borrower: member }] };
+}
+
 /**
  * The "before they can leave" checklist for one member, worded for them (name null: "you") or for the
- * admin removing them ("Ben"). Also lists the bills that will go with them, for the final confirmation.
+ * admin removing them ("Ben"). Also lists, for the final confirmation, the bills that will go with them,
+ * what's owed that becomes loans ("You owe Ben $100") and whose loans split into a copy each.
  */
-export async function exitChecklist({ balanceModel, billingModel, houseId, memberId, name }: {
+export async function exitChecklist({ balanceModel, billingModel, houseId, memberId, name, viewerId }: {
     balanceModel: Model<Balance>;
     billingModel: Model<Billing>;
     houseId: Types.ObjectId | string;
     memberId: Types.ObjectId | string;
     name: string | null;
+    /** The admin reading it (removing someone): their own lines say "you" */
+    viewerId?: Types.ObjectId | string;
 }) {
     const you = name === null;
     const who = you ? 'you' : name;
@@ -83,20 +93,23 @@ export async function exitChecklist({ balanceModel, billingModel, houseId, membe
     const member = new mongoose.Types.ObjectId(String(memberId));
     const { owing, onlyThemBills } = await exitBlockers({ balanceModel, billingModel, houseId: house, memberId: member });
     const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-    const settleTitle = owing.length ? (you ? 'Settle up with everyone' : `${name} settles up with everyone`) : 'Settled up';
+    const firstOf = (n: string) => n.trim().split(/\s+/)[0] || 'Someone';
+
+    // Money owed doesn't stop anyone leaving any more: it becomes loans
+    const toLoans = owing.map((o) => {
+        const them = firstOf(o.name);
+        if (you) return o.youOwe ? `You owe ${them} ${money(o.cents)}` : `${them} owes you ${money(o.cents)}`;
+        if (viewerId && String(viewerId) === o.userId) return o.youOwe ? `${name} owes you ${money(o.cents)}` : `You owe ${name} ${money(o.cents)}`;
+        return o.youOwe ? `${name} owes ${them} ${money(o.cents)}` : `${them} owes ${name} ${money(o.cents)}`;
+    });
+    const shared = await balanceModel.db.collection('loans').find(sharedLoansFilter(member), { projection: { lender: 1, borrower: 1 } }).toArray();
+    const loanPeople = [...new Set(shared.map((l) => String(member.equals(l.lender) ? l.borrower : l.lender)))];
+    const loanNames = loanPeople.length
+        ? await balanceModel.db.collection('users').find({ _id: { $in: loanPeople.map((id) => new mongoose.Types.ObjectId(id)) } }, { projection: { name: 1 } }).toArray()
+        : [];
+    const loansSplit = loanPeople.map((id) => firstOf(String(loanNames.find((u) => String(u._id) === id)?.name ?? 'Someone')));
 
     const steps: ExitStep[] = [
-        {
-            key: 'settle',
-            done: owing.length === 0,
-            title: settleTitle,
-            items: [
-                ...owing.map((o) => {
-                    if (you) return o.youOwe ? `You owe ${o.name} ${money(o.cents)}` : `${o.name} owes you ${money(o.cents)}: they settle up with you, then you accept it`;
-                    return o.youOwe ? `${name} owes ${o.name} ${money(o.cents)}` : `${o.name} owes ${name} ${money(o.cents)}`;
-                }),
-            ],
-        },
         {
             key: 'bills',
             done: onlyThemBills.length === 0,
@@ -122,16 +135,22 @@ export async function exitChecklist({ balanceModel, billingModel, houseId, membe
         return `${b.name} goes with ${who} as ${you ? 'your' : 'their'} own bill; ${list} ${others.length === 1 ? 'comes' : 'come'} off it`;
     });
 
-    return { steps, billsGoing };
+    return { steps, billsGoing, toLoans, loansSplit };
 }
 
+/** What leaving did to loans, for each other person, so they can be told */
+export type ExitLoanNews = { userId: string; name: string; owedCents: number; theyOwe: boolean; split: number }[];
+
 /**
- * Checks someone can leave and tidies their bills. In order:
- *  1. Money owing either way blocks it (they can't settle up once they're out).
- *  2. A bill someone else pays that's split with only them blocks it (it would be split with no one).
- * Then every bill they pay goes with them as their own (no house, split with only them; others come off it),
- * and they're taken off the split of every bill others pay (paused and ended ones too); a bill left with only
- * its payer becomes that payer's own. Past costs keep them by name; their balance is zero, so nothing is owed.
+ * Checks someone can leave and tidies their bills and money. A bill someone else pays that's split with only
+ * them blocks it (it would be split with no one). Then:
+ *  - money owed either way becomes loans: one private copy each, noted as left over from the house, and their
+ *    balance with everyone goes to zero
+ *  - every loan they're on with someone else in the app splits into a private copy each
+ *  - every bill they pay goes with them as their own (no house, split with only them; others come off it),
+ *    and they're taken off the split of every bill others pay (paused and ended ones too); a bill left with
+ *    only its payer becomes that payer's own. Past costs keep them by name.
+ * Returns what happened to loans, per other person, for the notifications (sent after the save).
  */
 export async function prepareMemberExit({ balanceModel, billingModel, houseId, memberId, name, session }: ExitArgs) {
     const house = new mongoose.Types.ObjectId(String(houseId));
@@ -142,13 +161,7 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
 
     const { owing, onlyThemBills } = await exitBlockers({ balanceModel, billingModel, houseId: house, memberId: member, session });
 
-    // 1) Money owing either way
-    if (owing.length) {
-        const cents = owing.reduce((sum, o) => sum + o.cents, 0);
-        problems.push(`${who} still ${you ? 'have' : 'has'} $${(cents / 100).toFixed(2)} to settle up in this house.`);
-    }
-
-    // 2) A running bill someone else pays, split with only them
+    // A running bill someone else pays, split with only them
     if (onlyThemBills.length) {
         const list = onlyThemBills.join(', ');
         problems.push(
@@ -157,6 +170,8 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
     }
 
     if (problems.length) throw new Error(problems.join(' '));
+
+    const news = await moveMoneyToLoans({ balanceModel, house, member, owing, session });
 
     // 3) Bills they pay go with them: the money comes from them, so each becomes their own bill (no
     //    house, split with only them) and everyone else is taken off it. Nobody else ends up paying a bill
@@ -184,6 +199,54 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
         { house, open: true, $or: [{ fromUser: member }, { toUser: member }] },
         { session },
     );
+    return news;
+}
+
+/** Money owed becomes a private loan each; loans with other people split into a copy each */
+async function moveMoneyToLoans({ balanceModel, house, member, owing, session }: {
+    balanceModel: Model<Balance>;
+    house: Types.ObjectId;
+    member: Types.ObjectId;
+    owing: { userId: string; name: string; cents: number; youOwe: boolean }[];
+    session: ClientSession;
+}): Promise<ExitLoanNews> {
+    const db = balanceModel.db;
+    const houseDoc = await db.collection('houses').findOne({ _id: house }, { projection: { name: 1 }, session });
+    const fromHouse = String(houseDoc?.name ?? '').trim() || 'your old house';
+
+    const shared = await db.collection('loans').find(sharedLoansFilter(member), { session }).toArray();
+    const ids = [...new Set([String(member), ...owing.map((o) => o.userId), ...shared.flatMap((l) => [String(l.lender), String(l.borrower)])])];
+    const users = await db.collection('users').find({ _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) } }, { projection: { name: 1 }, session }).toArray();
+    const names = new Map(users.map((u) => [String(u._id), String(u.name ?? '').trim() || 'Someone']));
+    const memberName = names.get(String(member)) ?? 'Someone';
+
+    const news = new Map<string, ExitLoanNews[number]>();
+    const entry = (userId: string) => {
+        if (!news.has(userId)) news.set(userId, { userId, name: names.get(userId) ?? 'Someone', owedCents: 0, theyOwe: false, split: 0 });
+        return news.get(userId)!;
+    };
+
+    // Loans they're both on first, so the new leftover loans below aren't split again
+    for (const loan of shared) {
+        const other = await splitSharedLoan(db, loan, names, fromHouse, session, member);
+        if (other) entry(String(other)).split += 1;
+    }
+
+    const docs = owing.flatMap((o) => {
+        const other = new mongoose.Types.ObjectId(o.userId);
+        const e = entry(o.userId);
+        e.owedCents = o.cents;
+        e.theyOwe = !o.youOwe; // the other person owes the one leaving
+        return [
+            leftoverLoan({ keeper: member, owedToKeeper: !o.youOwe, otherName: names.get(o.userId) ?? 'Someone', cents: o.cents, fromHouse }),
+            leftoverLoan({ keeper: other, owedToKeeper: o.youOwe, otherName: memberName, cents: o.cents, fromHouse }),
+        ];
+    });
+    if (docs.length) await db.collection('loans').insertMany(docs, { session });
+    // Their balance with everyone is now zero: it's all in the loans
+    await balanceModel.deleteMany({ house, $or: [{ from: member }, { to: member }] }, { session });
+
+    return [...news.values()];
 }
 
 /** People on a cost or payment who are no longer in the house, with names, for "X has left" messages. */

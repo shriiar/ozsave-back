@@ -2,10 +2,12 @@
 // the house balance ("who owes whom"), spending, the dashboard or goals.
 //
 // Who it's with:
-//   - a housemate (or someone who was one): both people are on it (lender and borrower), both see it
+//   - a housemate: both people are on it (lender and borrower), both see it
 //     and hear about every change
 //   - anyone else, by name ("Mum"): only the person who added it is on it; `otherName` is the other side
 //     (lender or borrower is null) and only they see it
+//   - someone who was a housemate: when one of them leaves the house, a loan both were on splits into a
+//     private copy each (fromHouse), and what was still owed between them becomes one too (leftover)
 // The person who added it (`owner`) is the only one who can change the total, note or date, or delete it.
 // Payments count as soon as they're added. Each person can change or delete the payments they added;
 // the owner can change or delete any.
@@ -117,6 +119,15 @@ export class Loan {
   /** When the "pay back by" reminder went out (once per date) */
   @Prop({ type: Date, default: null })
   remindedAt?: Date | null;
+
+  /** The house it came from when someone left it: their loan split into a copy each, or (leftover) what was
+   *  still owed in "who owes whom" became a loan. Shown as "From Maple St" / "Left over from Maple St". */
+  @Prop({ type: String, default: null })
+  fromHouse?: string | null;
+
+  /** What was still owed between housemates when one of them left ("who owes whom"), not money lent */
+  @Prop({ type: Boolean, default: false })
+  leftover?: boolean;
 
   /** The phone's tag: sending the same add again returns this loan instead of a second one */
   @Prop({ type: String, default: undefined })

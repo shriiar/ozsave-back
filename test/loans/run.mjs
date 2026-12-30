@@ -1,6 +1,7 @@
 // Loans tests: a loan counts as soon as it's added; only the person who added it changes or deletes it;
-// payments by either person; loans with someone outside the app; no house needed; leaving the house and
-// deleting an account keep loans for the other person; app versions from before still work.
+// payments by either person; loans with someone outside the app; no house needed; leaving the house splits a
+// loan into a private copy each, and what's still owed becomes loans; deleting an account keeps loans for the
+// other person; app versions from before still work.
 //   TEST_LOGIN=true NODE_ENV=stg PORT=3005 DATABASE_NAME=ozsave-test node dist/main.js   (server under test)
 //   TEST_API=http://localhost:3005/api node test/loans/run.mjs                         run everything
 //   node test/loans/run.mjs remove                                                     remove the fake people
@@ -225,15 +226,23 @@ check('B and D already have 21 open loans: one more is refused', refused(cap) &&
 check('…but D can still add one with someone outside the app', (await call('D', 'POST', '/loans/add', { name: 'Kim', amount: 1 })).ok);
 await db.collection('loans').deleteMany({ owner: P.B._id, amountCents: 100 });
 
-/* ------------------------------ leaving the house keeps loans ------------------------------ */
+/* ------------------------------ leaving the house: a private copy each ------------------------------ */
+const cBefore = await find('C', L);
 const cCheck = (await call('C', 'GET', '/user/leave-check')).data;
-check("C's leave checklist doesn't mention the open loan", cCheck?.canLeave === true && !JSON.stringify(cCheck?.steps).toLowerCase().includes("loan"), JSON.stringify(cCheck?.steps)?.slice(0, 200));
+check("C's leave check: allowed, and says the loan with A becomes C's own", cCheck?.canLeave === true && JSON.stringify(cCheck?.loansSplit) === '["A"]' && (cCheck?.toLoans ?? []).length === 0 && !(cCheck?.steps ?? []).some((st) => st.key === 'settle'), JSON.stringify(cCheck)?.slice(0, 240));
 const cLeave = await call('C', 'PUT', '/user/leave-house');
 check('C leaves the house with a loan open: allowed', cLeave.ok, cLeave.message);
-check('the loan is still there for both', (await find('A', L))?.leftCents === 50000 && (await find('C', L))?.leftCents === 50000);
-const afterLeave = await call('C', 'POST', `/loans/${L}/payments`, { amount: 10 });
-check('C can still pay it back after leaving', afterLeave.ok && afterLeave.data?.leftCents === 49000, afterLeave.message);
-check('A can still change it', (await call('A', 'PUT', `/loans/${L}`, { notes: 'Rent' })).ok);
+const aAfter = await find('A', L);
+check("A keeps the same loan, now only A's: C by name, from the house", aAfter?.leftCents === 50000 && aAfter?.outside === true && aAfter?.mine === true && aAfter?.other?._id === null && aAfter?.other?.name === 'C Loan' && aAfter?.fromHouse === 'Loans Test House' && aAfter?.leftover === false, JSON.stringify(aAfter)?.slice(0, 240));
+check("A's copy keeps the note, date and payments", aAfter?.note === cBefore?.note && aAfter?.dueDate === cBefore?.dueDate && aAfter?.paybacks?.length === cBefore?.paybacks?.length);
+check('…and the phone tag (A added it)', !!(await db.collection('loans').findOne({ _id: new ObjectId(L), clientId: 'c_loan_test_1' })));
+const cList = await all('C');
+const cCopy = cList.find((l) => l.other?.name === 'A Loan');
+check("C has their own copy: A by name, C's to change, same amounts and payments", cList.length === 1 && cCopy?._id !== L && cCopy?.role === 'borrower' && cCopy?.mine === true && cCopy?.outside === true && cCopy?.leftCents === 50000 && cCopy?.paybacks?.length === cBefore?.paybacks?.length && cCopy?.fromHouse === 'Loans Test House', JSON.stringify(cCopy)?.slice(0, 240));
+check('C can no longer touch the original', refused(await call('C', 'POST', `/loans/${L}/payments`, { amount: 10 })));
+const afterLeave = await call('C', 'POST', `/loans/${cCopy?._id}/payments`, { amount: 10 });
+check("C adds a payment on C's copy: only C's copy changes", afterLeave.ok && afterLeave.data?.leftCents === 49000 && (await find('A', L))?.leftCents === 50000, afterLeave.message);
+check('A can still change their copy', (await call('A', 'PUT', `/loans/${L}`, { notes: 'Rent' })).ok && (await find('C', cCopy?._id))?.note === cBefore?.note);
 check('…but A cannot start a new loan with C (not housemates now)', refused(await call('A', 'POST', '/loans/add', { person: id('C'), amount: 5 })));
 
 /* ------------------------------ deleting a loan ------------------------------ */
@@ -265,13 +274,38 @@ const dPat = (await call('D', 'POST', '/loans/add', { name: 'Pat', amount: 5 }))
 const gone = await call('D', 'POST', '/user/delete-account', {});
 check('D deletes their account (loans open)', gone.ok, gone.message);
 const aSees = await find('A', dLent?._id);
-check("A keeps the loan from D, with D's name only, and it's now A's to change", aSees?.outside === true && aSees?.other?.name === 'D Loan' && aSees?.other?._id === null && aSees?.mine === true && aSees?.leftCents === 6000, JSON.stringify(aSees)?.slice(0, 200));
+check("A keeps the loan from D (same one), with D's name only, and it's now A's to change", aSees?.outside === true && aSees?.other?.name === 'D Loan' && aSees?.other?._id === null && aSees?.mine === true && aSees?.leftCents === 6000, JSON.stringify(aSees)?.slice(0, 200));
+check("none of D's own copies are left", (await db.collection('loans').countDocuments({ $or: [{ owner: P.D._id }, { lender: P.D._id }, { borrower: P.D._id }] })) === 0);
 check('A can change it now', (await call('A', 'PUT', `/loans/${dLent?._id}`, { notes: 'From D' })).ok);
 const aSees2 = await find('A', aLent?._id);
 check("A's loan to D stays, with D's name", aSees2?.outside === true && aSees2?.other?.name === 'D Loan' && aSees2?.mine === true);
 check("D's loan with Pat (only D's) is gone", !(await db.collection('loans').findOne({ _id: new ObjectId(dPat?._id) })));
 const bKeeps = await find('B', brw.data?._id);
 check("B keeps the $40 D borrowed, now B's to change", bKeeps?.outside === true && bKeeps?.other?.name === 'D Loan' && bKeeps?.mine === true);
+
+/* ------------------------------ removed: what's owed becomes loans ------------------------------ */
+// A still owes B $600 from the start, and A lent B $20 (both are on it). A, the admin, removes B.
+const ab = (await call('A', 'POST', '/loans/add', { person: id('B'), amount: 20 })).data;
+const bCheck = (await call('B', 'GET', '/user/leave-check')).data;
+check("B's leave check: allowed, A's $600 becomes a loan, and the loan with A splits", bCheck?.canLeave === true && JSON.stringify(bCheck?.toLoans) === '["A owes you $600.00"]' && JSON.stringify(bCheck?.loansSplit) === '["A"]', JSON.stringify(bCheck)?.slice(0, 240));
+const rCheck = (await call('A', 'GET', `/admin/remove-check/${id('B')}`)).data;
+check("the admin's remove check says the same about B", rCheck?.canRemove === true && JSON.stringify(rCheck?.toLoans) === '["You owe B $600.00"]' && JSON.stringify(rCheck?.loansSplit) === '["A"]', JSON.stringify(rCheck)?.slice(0, 240));
+const rm = await call('A', 'PUT', `/admin/remove-user/${id('B')}`);
+check('A removes B with $600 still owed: allowed', rm.ok, rm.message);
+check('who owes whom: nothing left between A and B', (await balances()) === '', await balances());
+const aOwes = (await all('A')).find((l) => l.leftover);
+check('A has a loan "A owes B $600": A borrowed, B by name, left over from the house, A\'s to change',
+    aOwes?.role === 'borrower' && aOwes?.amountCents === 60000 && aOwes?.leftCents === 60000 && aOwes?.outside === true && aOwes?.mine === true && aOwes?.other?.name === 'B Loan' && aOwes?.fromHouse === 'Loans Test House', JSON.stringify(aOwes)?.slice(0, 240));
+const bOwed = (await all('B')).find((l) => l.leftover);
+check('B has their own: "A owes B $600", B lent, A by name', bOwed?.role === 'lender' && bOwed?.amountCents === 60000 && bOwed?.outside === true && bOwed?.mine === true && bOwed?.other?.name === 'A Loan' && bOwed?._id !== aOwes?._id, JSON.stringify(bOwed)?.slice(0, 240));
+const abA = await find('A', ab?._id);
+const abB = (await all('B')).find((l) => !l.leftover && l.amountCents === 2000);
+check('the $20 A lent B: A keeps it, B gets a copy', abA?.outside === true && abA?.other?.name === 'B Loan' && abB?.outside === true && abB?.role === 'borrower' && abB?._id !== ab?._id);
+check("no loan left that both A and B are on", (await db.collection('loans').countDocuments({ lender: { $in: [P.A._id, P.B._id] }, borrower: { $in: [P.A._id, P.B._id] } })) === 0);
+const bPays = await call('B', 'POST', `/loans/${bOwed?._id}/payments`, { amount: 100 });
+check("B records $100 from A: only B's copy changes", bPays.ok && bPays.data?.leftCents === 50000 && (await find('A', aOwes?._id))?.leftCents === 60000, bPays.message);
+check("A can lower their copy's total", (await call('A', 'PUT', `/loans/${aOwes?._id}`, { amount: 500 })).ok);
+check('the costs that made the $600 are untouched', (await costCount()) === COSTS0);
 
 /* ------------------------------ done ------------------------------ */
 await removeAll();

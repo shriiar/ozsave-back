@@ -3,6 +3,8 @@
 //   2. The person being paid accepts it (now the balance changes) or rejects it.
 //   3. A pending or rejected request is still the payer's: they can change the amount
 //      and send it again, or cancel it. Only one open request per pair at a time.
+// Or the person being paid records it themselves ("Ben paid me $40"): that counts straight away,
+// as they're the one who got the money. Not while the payer's own request is waiting for them.
 // Both people get a notification at every step.
 import { NotificationService } from 'src/modules/notification/services/notification.service';
 import { formerMembers, joinNames } from 'src/modules/house/services/house-exit.helper';
@@ -13,7 +15,8 @@ import { BalanceService } from 'src/modules/balance/services/balance.service';
 import { House } from 'src/modules/house/house.model';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { User } from 'src/modules/users/user/users.model';
-import { AddSettlementDto, EditSettlementDto } from '../settlement.validation';
+import { AddSettlementDto, EditSettlementDto, ReceivedSettlementDto } from '../settlement.validation';
+import { addDays, isDayKey, todayKey } from 'src/modules/income/pay-schedule';
 import { toCents } from 'src/utils';
 import { inTransaction } from 'src/common/utils/transaction';
 import { SETTLEMENT_STATUS, Settlement } from '../settlement.model';
@@ -65,6 +68,16 @@ export class SettlementService {
         return cents;
     }
 
+    /** The day it was paid: today when not given; never in the future or more than a year back */
+    private paidOn(day: string | undefined) {
+        if (!day) return new Date();
+        const today = todayKey();
+        if (!isDayKey(day)) throw new Error('The date must look like 2027-03-01');
+        if (day > today) throw new Error("A payment can't be in the future");
+        if (day < addDays(today, -366)) throw new Error('Pick a date within the last year');
+        return day === today ? new Date() : new Date(`${day}T12:00:00Z`);
+    }
+
     /* ------------------------------ requests ------------------------------ */
 
     /** The payer says they paid: makes a request for the other person to accept. */
@@ -90,7 +103,7 @@ export class SettlementService {
                 fromUser,
                 toUser,
                 amountCents,
-                date: new Date(),
+                date: this.paidOn(body.date),
                 note: body.notes?.trim() || null,
                 status: SETTLEMENT_STATUS.pending,
                 open: true,
@@ -120,6 +133,7 @@ export class SettlementService {
             s.amountCents = this.checkAmount(body.amount, await this.owedCents(user.house, me, s.toUser as any), toName);
         }
         if (body.notes !== undefined) s.note = body.notes?.trim() || null;
+        if (body.date !== undefined) s.date = this.paidOn(body.date);
         const wasRejected = s.status === SETTLEMENT_STATUS.rejected;
         s.status = SETTLEMENT_STATUS.pending;
         s.respondedAt = null;
@@ -199,6 +213,53 @@ export class SettlementService {
         return s;
     }
 
+    /** "Ben paid me $40": the person owed records it, and it counts straight away (no one to confirm it). */
+    async recordReceived(body: ReceivedSettlementDto, user: IUser) {
+        const me = oid(user._id);
+        const fromUser = oid(body.from);
+        if (fromUser.equals(me)) throw new Error('Invalid request');
+        const fromName = await this.nameOf(fromUser);
+        const date = this.paidOn(body.date);
+        const cents = toCents(body.amount);
+        if (cents <= 0) throw new Error('Invalid request');
+
+        const s = await inTransaction(this.connection, async (session) => {
+            if (!(await this.bothInHouse(user.house, fromUser, me, session))) {
+                throw new Error(`${fromName} isn't in the house any more. Refresh and try again.`);
+            }
+            // Their own "I paid you" waiting for me: answer that first, so the same money isn't counted twice
+            const waiting = await this.settlementModel.findOne({ fromUser, toUser: me, status: SETTLEMENT_STATUS.pending }).session(session).lean();
+            if (waiting) throw new Error(`${fromName} says they paid you ${money(waiting.amountCents)}. Accept it or turn it down first.`);
+            const owed = await this.owedCents(user.house, fromUser, me, session);
+            if (owed <= 0) throw new Error(`${fromName} doesn't owe you anything right now.`);
+            if (cents > owed) throw new Error(`That's more than ${fromName} owes you (${money(owed)}).`);
+
+            const [doc] = await this.settlementModel.create(
+                [{
+                    house: oid(user.house),
+                    fromUser,
+                    toUser: me,
+                    amountCents: cents,
+                    date,
+                    note: body.notes?.trim() || null,
+                    status: SETTLEMENT_STATUS.accepted,
+                    addedBy: me,
+                    updatedBy: me,
+                    respondedAt: new Date(),
+                }],
+                { session },
+            );
+            await this.balanceService.applyForAdd(
+                { house: doc.house, paidBy: fromUser, sharedBy: [me] as any, amountCents: cents },
+                session,
+            );
+            await this.balanceService.compactHouseBalances(user.house, session);
+            return doc;
+        });
+        this.notify.settlementRecorded(user, fromUser, s.amountCents);
+        return s;
+    }
+
     /** Rejecting leaves balances alone; the payer can change it and send it again, or cancel it. */
     async rejectSettlement(settlementId: string, user: IUser) {
         const me = oid(user._id);
@@ -229,6 +290,8 @@ export class SettlementService {
             amountCents: s.amountCents,
             amount: Number((s.amountCents / 100).toFixed(2)),
             note: s.note ?? null,
+            /** the day it was paid */
+            date: s.date ?? null,
             sentAt: s.updatedAt,
             respondedAt: s.respondedAt ?? null,
             other: { _id: s[otherKey]?._id ?? s[otherKey], name: s[otherKey]?.name ?? '' },

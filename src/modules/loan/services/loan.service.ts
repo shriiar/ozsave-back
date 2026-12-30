@@ -17,6 +17,7 @@ import { DateTime } from 'luxon';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { House } from 'src/modules/house/house.model';
+import { splitSharedLoan } from '../loan-split.helper';
 import { NotificationService } from 'src/modules/notification/services/notification.service';
 import { addDays, isDayKey, PAY_TZ, todayKey } from 'src/modules/income/pay-schedule';
 import { User } from 'src/modules/users/user/users.model';
@@ -92,6 +93,21 @@ export class LoanService implements OnModuleInit {
                     { _id: l._id },
                     { $set: { paybacks: kept, paidCents: paid, ...(full ? { status: LOAN_STATUS.repaid, closedAt: new Date() } : {}) } },
                 );
+            }
+            // Leaving a house now splits loans with housemates into a copy each. Loans from before that, between
+            // two people who aren't in the same house any more, split now (which house isn't known)
+            const shared = await c.find({ lender: { $ne: null }, borrower: { $ne: null } }).toArray();
+            if (shared.length) {
+                const ids = [...new Set(shared.flatMap((l) => [String(l.lender), String(l.borrower)]))].map((id) => new Types.ObjectId(id));
+                const people = await this.userModel.find({ _id: { $in: ids } }).select({ name: 1, house: 1 }).lean();
+                const byId = new Map(people.map((p: any) => [String(p._id), p]));
+                const names = new Map(people.map((p: any) => [String(p._id), String(p.name ?? '').trim() || 'Someone']));
+                for (const l of shared) {
+                    const a = byId.get(String(l.lender));
+                    const b = byId.get(String(l.borrower));
+                    const together = !!a?.house && !!b?.house && String(a.house) === String(b.house);
+                    if (!together) await splitSharedLoan(this.loanModel.db, l, names, null);
+                }
             }
             // Indexes from before: loans belonged to a house, and the lender's tag was unique per lender
             for (const name of ['loan_lender_clientId', 'house_1', 'house_1_lender_1_status_1', 'house_1_borrower_1_status_1']) {
@@ -275,6 +291,10 @@ export class LoanService implements OnModuleInit {
             createdAt: loan.createdAt,
             respondedAt: loan.respondedAt ?? null,
             closedAt: loan.closedAt ?? null,
+            /** "Maple St": it came from that house when someone left it */
+            fromHouse: loan.fromHouse ?? null,
+            /** what was still owed in "who owes whom" when someone left, not money lent */
+            leftover: !!loan.leftover,
             ...(mineToChange && loan.clientId ? { clientId: loan.clientId } : {}),
             paybacks: (loan.paybacks ?? [])
                 .map((p: any) => {
@@ -412,7 +432,7 @@ export class LoanService implements OnModuleInit {
         }
         if (!Object.keys(set).length) return this.one(loan._id, me);
         const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, owner: me, paidCents: loan.paidCents || 0 },
+            { _id: loan._id, owner: me, paidCents: loan.paidCents || 0, amountCents: loan.amountCents },
             { $set: set },
             { new: true },
         );
@@ -456,7 +476,8 @@ export class LoanService implements OnModuleInit {
 
     /* ------------------------------ payments ------------------------------ */
 
-    /** A payment, by either person: counts at once, never more than what's left */
+    /** A payment, by either person: counts at once, never more than what's left (each save only goes through if
+     *  neither the total nor what's been paid changed since it was read) */
     async addPayment(id: string, body: PaybackDto, user: IUser) {
         const me = oid(user._id);
         const loan = await this.mine(id, user);
@@ -470,7 +491,7 @@ export class LoanService implements OnModuleInit {
         this.checkSends(user);
         const paid = (loan.paidCents || 0) + cents;
         const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, status: LOAN_STATUS.active, paidCents: loan.paidCents || 0 },
+            { _id: loan._id, status: LOAN_STATUS.active, paidCents: loan.paidCents || 0, amountCents: loan.amountCents },
             {
                 $push: { paybacks: { amountCents: cents, date, status: PAYBACK_STATUS.accepted, note: body.notes?.trim() || null, addedBy: me, respondedAt: new Date() } },
                 $set: { paidCents: paid, ...this.closeIfPaid(loan.amountCents, paid, loan.forgivenCents || 0) },
@@ -512,7 +533,7 @@ export class LoanService implements OnModuleInit {
         this.checkSends(user);
         const paid = (loan.paidCents || 0) - pb.amountCents + cents;
         const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, paidCents: loan.paidCents || 0, 'paybacks._id': pb._id },
+            { _id: loan._id, paidCents: loan.paidCents || 0, amountCents: loan.amountCents, 'paybacks._id': pb._id },
             { $set: { ...set, paidCents: paid, ...this.closeIfPaid(loan.amountCents, paid, loan.forgivenCents || 0) } },
             { new: true },
         );
@@ -529,7 +550,7 @@ export class LoanService implements OnModuleInit {
         const pb = this.payment(loan, paybackId, me);
         const paid = Math.max(0, (loan.paidCents || 0) - pb.amountCents);
         const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, paidCents: loan.paidCents || 0, 'paybacks._id': pb._id },
+            { _id: loan._id, paidCents: loan.paidCents || 0, amountCents: loan.amountCents, 'paybacks._id': pb._id },
             { $pull: { paybacks: { _id: pb._id } }, $set: { paidCents: paid, ...this.closeIfPaid(loan.amountCents, paid, loan.forgivenCents || 0) } },
             { new: true },
         );

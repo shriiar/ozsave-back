@@ -10,7 +10,8 @@ import { IFullUser, IUser } from '../users.interface';
 import { House } from 'src/modules/house/house.model';
 import { Balance } from 'src/modules/balance/balance.model';
 import { Billing } from 'src/modules/billing/billing.model';
-import { exitChecklist, ExitStep, prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
+import { exitChecklist, ExitLoanNews, ExitStep, prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
+import { NotificationService } from 'src/modules/notification/services/notification.service';
 import { COLLECTIONS, REFERENCE } from 'src/common/config/consts';
 
 @Injectable()
@@ -23,6 +24,7 @@ export class UsersService {
 		@InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
 		@InjectConnection() private readonly connection: mongoose.Connection,
 		private readonly config: ConfigService,
+		private readonly notify: NotificationService,
 	) { }
 
 	private readonly logger = new Logger(UsersService.name);
@@ -55,10 +57,10 @@ async getProfile(user: IFullUser) {
 	 */
 	async leaveCheck(user: IUser) {
 		const me = await this.userModel.findById(user._id).select({ house: 1 }).lean();
-		if (!me?.house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [], billsGoing: [] };
+		if (!me?.house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [], billsGoing: [], toLoans: [], loansSplit: [] };
 
 		const house = await this.houseModel.findById(me.house).select({ name: 1, admin: 1, members: 1 }).lean();
-		if (!house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [], billsGoing: [] };
+		if (!house) return { inHouse: false, canLeave: true, aloneAdmin: false, houseName: null, steps: [], billsGoing: [], toLoans: [], loansSplit: [] };
 
 		const myId = new Types.ObjectId(String(user._id));
 		const isAdmin = !!house.admin && myId.equals(house.admin);
@@ -67,6 +69,9 @@ async getProfile(user: IFullUser) {
 
 		const steps: ExitStep[] = [];
 		let billsGoing: string[] = [];
+		// What's still owed that becomes loans ("You owe Ben $100"), and who their loans split with
+		let toLoans: string[] = [];
+		let loansSplit: string[] = [];
 
 		// Alone in the house there's nobody to settle with or hand bills to; leaving deletes the house
 		if (!aloneAdmin) {
@@ -79,6 +84,8 @@ async getProfile(user: IFullUser) {
 			});
 			steps.push(...list.steps);
 			billsGoing = list.billsGoing;
+			toLoans = list.toLoans;
+			loansSplit = list.loansSplit;
 		}
 		if (isAdmin && others.length) {
 			steps.push({ key: 'admin', done: false, title: 'Make someone else the admin', items: [] });
@@ -91,6 +98,8 @@ async getProfile(user: IFullUser) {
 			canLeave: steps.every((st) => st.done),
 			steps,
 			billsGoing,
+			toLoans,
+			loansSplit,
 		};
 	}
 
@@ -141,8 +150,8 @@ async getProfile(user: IFullUser) {
 				throw new Error("Invalid request");
 			}
 
-			// same rules as being removed: settle up and sort out bills first, then off running bill splits
-			await prepareMemberExit({
+			// same rules as being removed: bills sorted out first; money owed becomes loans; off running bill splits
+			const news = await prepareMemberExit({
 				balanceModel: this.balanceModel,
 				billingModel: this.billingModel,
 				houseId: user.house,
@@ -172,12 +181,22 @@ async getProfile(user: IFullUser) {
 			// Commit the transaction
 			await session.commitTransaction();
 			session.endSession();
+
+			this.tellHousemates(news, user, String(res.house?.name ?? ''));
 		}
 		catch (error) {
 			// Rollback the transaction in case of error
 			await session.abortTransaction();
 			throw error;
 		}
+	}
+
+	/** After leaving (or deleting the account): tell housemates whose money or loans with them became loans */
+	private tellHousemates(news: ExitLoanNews, user: IUser, houseName: string) {
+		if (!news.length) return;
+		void this.userModel.findById(user._id).select({ name: 1 }).lean()
+			.then((me) => this.notify.houseExitLoans(news, { _id: String(user._id), name: String(me?.name ?? '') } as any, houseName.trim() || 'the house', false))
+			.catch((e) => this.logger.error(`leave notifications failed: ${e?.message ?? e}`));
 	}
 
 	/**
@@ -199,6 +218,7 @@ async getProfile(user: IFullUser) {
 
 		let deleteHouseId: Types.ObjectId | null = null;
 		let leaveHouseId: Types.ObjectId | null = null;
+		let exitNews: ExitLoanNews = [];
 		if (me.house) {
 			const check = await this.leaveCheck({ ...user, _id: String(myId) } as IUser);
 			if (check.inHouse && !check.canLeave) {
@@ -228,9 +248,9 @@ async getProfile(user: IFullUser) {
 				await this.houseModel.deleteOne({ _id: deleteHouseId }, { session });
 			}
 			if (leaveHouseId) {
-				// Same as leaving: off running bill splits, bills they pay that others share go with them
-				// (and are deleted just below with their other own bills)
-				await prepareMemberExit({
+				// Same as leaving: money owed becomes loans, off running bill splits, bills they pay that others
+				// share go with them (and are deleted just below with their other own bills)
+				exitNews = await prepareMemberExit({
 					balanceModel: this.balanceModel,
 					billingModel: this.billingModel,
 					houseId: leaveHouseId,
@@ -296,6 +316,12 @@ async getProfile(user: IFullUser) {
 			throw error;
 		} finally {
 			session.endSession();
+		}
+
+		// Housemates whose money or loans with them became their own loans hear about it, as when someone leaves
+		if (leaveHouseId && exitNews.length) {
+			const house = await this.houseModel.findById(leaveHouseId).select({ name: 1 }).lean().catch(() => null);
+			this.notify.houseExitLoans(exitNews, { _id: String(myId), name: String(me.name ?? '') } as any, String(house?.name ?? '').trim() || 'the house', false);
 		}
 
 		// Apple sign-in: best effort once the account is gone (a failure here shouldn't keep the data)

@@ -8,7 +8,7 @@ import { ResponseMessage } from 'src/common/decorators/response_message.decorato
 import { CurrentUser } from 'src/common/decorators/user.decorator';
 import { IUser } from '../users/user/users.interface';
 import { SettlementService } from './services/settlement.service';
-import { AddSettlementDto, EditSettlementDto } from './settlement.validation';
+import { AddSettlementDto, EditSettlementDto, ReceivedSettlementDto } from './settlement.validation';
 import { ValidateMongoId } from 'src/common/exception-filters/mongodbId.filters';
 
 @ApiTags('Settlement')
@@ -31,6 +31,19 @@ export class SettlementController {
         @CurrentUser() user: IUser
     ) {
         return await this.settlementService.addSettlement(body, user);
+    }
+
+    // the person owed records money they got: counts straight away
+    @Post('received')
+    @UseGuards(RolesGuard)
+    @Roles(USER_ROLE.user, USER_ROLE.admin)
+    @ApiBody({ type: ReceivedSettlementDto })
+    @ResponseMessage("Payment recorded")
+    async received(
+        @Body() body: ReceivedSettlementDto,
+        @CurrentUser() user: IUser
+    ) {
+        return await this.settlementService.recordReceived(body, user);
     }
 
     @Put('edit/:id')

@@ -9,6 +9,7 @@ import { User } from '../../user/users.model';
 import { IUser } from '../../user/users.interface';
 import { COLLECTIONS } from 'src/common/config/consts';
 import envConfig from 'src/common/config/envConfig';
+import { NotificationService } from 'src/modules/notification/services/notification.service';
 
 @Injectable()
 export class AdminService {
@@ -19,6 +20,7 @@ export class AdminService {
         @InjectModel(Balance.name) private readonly balanceModel: Model<Balance>,
         @InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
         @InjectConnection() private readonly connection: mongoose.Connection,
+        private readonly notify: NotificationService,
     ) { }
 
     // remove user from house
@@ -30,14 +32,15 @@ export class AdminService {
             throw new Error('Member not found');
         }
         const name = String(member.name || 'This member').split(' ')[0];
-        const { steps, billsGoing } = await exitChecklist({
+        const { steps, billsGoing, toLoans, loansSplit } = await exitChecklist({
             balanceModel: this.balanceModel,
             billingModel: this.billingModel,
             houseId: admin.house,
             memberId: member._id,
             name,
+            viewerId: user._id,
         });
-        return { name: member.name, canRemove: steps.every((st) => st.done), steps, billsGoing };
+        return { name: member.name, canRemove: steps.every((st) => st.done), steps, billsGoing, toLoans, loansSplit };
     }
 
     async removeUser(userId: string, user: IUser, confirmBills = false) {
@@ -75,8 +78,8 @@ export class AdminService {
 
             const memberId = new mongoose.Types.ObjectId(userId);
 
-            // money settled, no running bill left without a payer; then off every running bill's split
-            await prepareMemberExit({
+            // no running bill left without a payer; money owed becomes loans; then off every running bill's split
+            const news = await prepareMemberExit({
                 balanceModel: this.balanceModel,
                 billingModel: this.billingModel,
                 houseId: user.house,
@@ -109,6 +112,13 @@ export class AdminService {
             // Commit the transaction
             await session.commitTransaction();
             session.endSession();
+
+            // The person removed, and housemates whose money or loans with them became loans, hear about it
+            if (news.length) {
+                const houseName = String(house.name ?? '').trim() || 'the house';
+                this.notify.removedWithLoans(memberId, houseName, news);
+                this.notify.houseExitLoans(news, { _id: String(memberId), name: String(member.name ?? '') } as any, houseName, true);
+            }
         }
         catch (error) {
             // Rollback the transaction in case of error

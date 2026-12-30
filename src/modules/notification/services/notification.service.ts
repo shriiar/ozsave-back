@@ -344,6 +344,11 @@ export class NotificationService {
     // Paying back is a request the other person accepts or rejects, and both sides
     // hear about every step, so nobody can quietly record or change a payment.
 
+    /** The person owed recorded money they got from `payer`: it already counts */
+    settlementRecorded(receiver: Actor, payer: Id, cents: number) {
+        this.fire([{ to: payer, title: `${firstName(receiver.name)} recorded ${money(cents)} you paid them`, body: `It's taken off what you owe ${firstName(receiver.name)}.`, data: { type: 'settlement' } }]);
+    }
+
     settlementRequested(payer: Actor, to: Id, cents: number) {
         this.fire([{ to, title: `${firstName(payer.name)} says they paid you ${money(cents)}`, body: 'Accept it if you got the money. Your balance only changes once you do.', data: { type: 'settlement' } }]);
     }
@@ -453,6 +458,33 @@ export class NotificationService {
         const when = whenLabel(dueDay, today);
         const who = firstName(borrowerName) || 'They';
         this.fire([{ to: lender, title: `${who} should pay you back by ${when}`, body: `${money(cents)} is left on the loan.`, data: { type: 'loan' } }]);
+    }
+
+    /** Someone left a house (or was removed): to each housemate whose money with them became a loan, or whose
+     *  loans with them split into a copy each. `owedCents`/`theyOwe` are from that housemate's side. */
+    houseExitLoans(news: { userId: string; owedCents: number; theyOwe: boolean; split: number }[], leaver: Actor, houseName: string, removed: boolean) {
+        const who = firstName(leaver.name);
+        this.fire(
+            news.map((n) => {
+                const parts: string[] = [];
+                // theyOwe: the housemate owes the person who left
+                if (n.owedCents > 0) parts.push(n.theyOwe ? `The ${money(n.owedCents)} you owe ${who} is now a loan.` : `The ${money(n.owedCents)} ${who} owes you is now a loan.`);
+                if (n.split > 0) parts.push(`${n.split === 1 ? 'Your loan' : 'Your loans'} with ${who} ${n.split === 1 ? 'is' : 'are'} now only yours to update.`);
+                parts.push('Find it under Loans.');
+                return { to: n.userId, title: removed ? `${who} was removed from ${houseName}` : `${who} left ${houseName}`, body: parts.join(' '), data: { type: 'loan' } };
+            }),
+        );
+    }
+
+    /** To the person the admin removed, when their money or loans with housemates became their own loans */
+    removedWithLoans(to: Id, houseName: string, news: { name: string; owedCents: number; theyOwe: boolean; split: number }[]) {
+        const owed = news.filter((n) => n.owedCents > 0).map((n) => (n.theyOwe ? `${firstName(n.name)} owes you ${money(n.owedCents)}` : `you owe ${firstName(n.name)} ${money(n.owedCents)}`));
+        const split = news.some((n) => n.split > 0);
+        const parts: string[] = [];
+        if (owed.length) parts.push(`What's still owed is now under Loans: ${owed.join(', ')}.`);
+        if (split) parts.push(`Your loans with housemates are now only yours to update.`);
+        if (!parts.length) return;
+        this.fire([{ to, title: `You were removed from ${houseName}`, body: parts.join(' '), data: { type: 'loan' } }]);
     }
 
     joinApproved(userId: Id, houseName: string, admin: Actor) {
