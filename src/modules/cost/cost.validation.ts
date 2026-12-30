@@ -16,7 +16,8 @@ import {
     registerDecorator,
     ValidationArguments,
     ValidationOptions,
-    IsEnum
+    IsEnum,
+    Matches
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Types } from 'mongoose';
@@ -100,6 +101,16 @@ class CostItemDto {
     @IsOptional()
     @IsString({ message: 'Notes must be a string' })
     notes?: string;
+
+    // The phone's own tag for this new cost. The phone shows a cost the moment you tap Save and sends it in
+    // the background; if that send is repeated (the answer got lost, or "Try again"), a cost you already
+    // added with this tag isn't added a second time.
+    @ApiProperty({ example: 'c_lq2x9a_7f3k', required: false })
+    @IsOptional()
+    @IsString({ message: 'clientId must be a string' })
+    @MaxLength(64, { message: 'clientId must be at most 64 characters' })
+    @Matches(/^[A-Za-z0-9_-]+$/, { message: 'clientId can only have letters, numbers, - and _' })
+    clientId?: string;
 }
 
 // Reusable custom validator

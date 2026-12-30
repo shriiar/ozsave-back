@@ -65,6 +65,11 @@ export class Cost {
     @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'Billing', required: false, default: null })
     billing: Types.ObjectId | null;
 
+    // The phone's own tag for a cost it added (see CostItemDto.clientId): a repeated add with the same tag
+    // from the same person is ignored. Older costs and costs from bills don't have one.
+    @Prop({ type: String, required: false })
+    clientId?: string;
+
     createdAt: Date;
     updatedAt: Date;
 }
@@ -99,3 +104,8 @@ CostSchema.index({ house: 1, paidBy: 1, date: -1 });
 CostSchema.index({ house: 1, sharedBy: 1, date: -1 });
 // personal costs (house: null) are looked up by their owner
 CostSchema.index({ paidBy: 1, date: -1 });
+// One cost per phone tag per person, so a repeated add can't make a second copy even at the same moment
+CostSchema.index(
+    { addedBy: 1, clientId: 1 },
+    { unique: true, partialFilterExpression: { clientId: { $type: 'string' } } },
+);

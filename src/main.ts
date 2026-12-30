@@ -138,10 +138,20 @@ async function bootstrap() {
         enableImplicitConversion: true,
       },
       exceptionFactory: (errors: ValidationError[]) => {
+        // A problem inside a list (one cost of several) sits in children: lift its message up, so the
+        // app can say why ("Amount must be at most $1,000,000") instead of just "Validation failed"
+        const nested = (err: ValidationError): Record<string, string> | undefined => {
+          if (err.constraints) return err.constraints;
+          for (const child of err.children ?? []) {
+            const found = nested(child);
+            if (found) return found;
+          }
+          return undefined;
+        };
         const formatted = errors.map(err => ({
           property: err.property,
           value: err.value,
-          constraints: err.constraints,
+          constraints: nested(err),
         }));
 
         console.error('Validation failed:', JSON.stringify(formatted, null, 2));

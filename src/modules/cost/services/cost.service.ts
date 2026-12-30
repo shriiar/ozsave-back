@@ -358,6 +358,8 @@ export class CostService {
               sharedCount: { $size: { $ifNull: ["$sharedBy", []] } },
               _people: { $ifNull: ["$sharedBy", []] },
               includesMe: { $in: [new Types.ObjectId(user._id), { $ifNull: ["$sharedBy", []] }] },
+              // The phone's tag for a cost it added: the list keeps the row it showed while saving in place
+              clientId: 1,
               // from a house you've left: read-only, shown with that house's name
               house: 1,
               pastHouse: {
@@ -466,6 +468,12 @@ export class CostService {
             const me = new Types.ObjectId(user._id);
             const created: any[] = [];
             for (const cost of body.costs) {
+                // Sent again (the first answer got lost, or "Try again"): you already added this one
+                if (cost.clientId) {
+                    const seen = await this.costModel.exists({ addedBy: me, clientId: cost.clientId }).session(session);
+                    if (seen) continue;
+                }
+
                 // Left out = only you
                 const paidBy = cost.paidBy ? new Types.ObjectId(cost.paidBy) : me;
                 const sharedBy = cost.sharedBy?.length ? cost.sharedBy.map(id => new Types.ObjectId(id)) : [paidBy];
@@ -502,6 +510,7 @@ export class CostService {
                     house: personal ? null : new Types.ObjectId(user.house),
                     files: cost.files || [],
                     notes: cost.notes || null,
+                    ...(cost.clientId ? { clientId: cost.clientId } : {}),
                 });
                 await newCost.save({ session });
                 created.push(newCost);
@@ -539,7 +548,7 @@ export class CostService {
             if (user.house) await this.balanceService.compactHouseBalances(user.house, session);
             return created;
         });
-        this.notify.costsAdded(user, created);
+        if (created.length) this.notify.costsAdded(user, created);
     }
 
     async editCost(costId: string, body: EditCostDto, user: IUser) {
