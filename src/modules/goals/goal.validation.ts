@@ -31,6 +31,15 @@ export class AddGoalDto {
     @ApiProperty({ required: false, example: 'laptop' })
     @IsOptional() @IsString() @MaxLength(30)
     icon?: string | null;
+
+    // The phone's own tag for this new goal: if the add is sent again (the answer got lost, or "Try again"),
+    // the goal already added with this tag comes back instead of a second one
+    @ApiProperty({ required: false, example: 'c_lq2x9a_7f3k' })
+    @IsOptional()
+    @IsString({ message: 'clientId must be a string' })
+    @MaxLength(64, { message: 'clientId must be at most 64 characters' })
+    @Matches(/^[A-Za-z0-9_-]+$/, { message: 'clientId can only have letters, numbers, - and _' })
+    clientId?: string;
 }
 
 export class EditGoalDto {

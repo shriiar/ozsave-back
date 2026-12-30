@@ -72,21 +72,43 @@ export class GoalsService {
     }
 
     async addGoal(body: AddGoalDto, user: IUser) {
+        // Sent again (the first answer got lost, or "Try again"): you already added this one
+        const repeat = await this.sameTag(body.clientId, user);
+        if (repeat) return repeat;
         this.checkDeadline(body.deadline);
         const count = await this.goalModel.countDocuments({ user: user._id, closedAt: null });
         if (count >= MAX_GOALS) throw new BadRequestException(`You can have up to ${MAX_GOALS} goals`);
-        const goal = await this.goalModel.create({
-            user: user._id,
-            name: body.name.trim(),
-            targetCents: cents(body.target),
-            deadline: body.deadline,
-            confirmedCents: cents(body.saved ?? 0),
-            checkpoint: todayKey(),
-            checkpointAt: new Date(),
-            toldOn: todayKey(),
-            icon: body.icon ?? null,
-        });
+        let goal;
+        try {
+            goal = await this.goalModel.create({
+                user: user._id,
+                name: body.name.trim(),
+                targetCents: cents(body.target),
+                deadline: body.deadline,
+                confirmedCents: cents(body.saved ?? 0),
+                checkpoint: todayKey(),
+                checkpointAt: new Date(),
+                toldOn: todayKey(),
+                icon: body.icon ?? null,
+                ...(body.clientId ? { clientId: body.clientId } : {}),
+            });
+        } catch (err: any) {
+            // The same add arrived twice at the same moment: the other one made it
+            if (err?.code === 11000 && body.clientId) {
+                const other = await this.sameTag(body.clientId, user);
+                if (other) return other;
+            }
+            throw err;
+        }
         return this.getOne(String(goal._id), user);
+    }
+
+    /** The goal this person already added with this phone tag, as the list shows it (null if none) */
+    private async sameTag(clientId: string | undefined, user: IUser) {
+        if (!clientId) return null;
+        const goal = await this.goalModel.findOne({ user: user._id, clientId }).lean();
+        if (!goal) return null;
+        return goal.closedAt ? this.finishedRow(goal) : this.getOne(String(goal._id), user);
     }
 
     async editGoal(id: string, body: EditGoalDto, user: IUser) {
@@ -385,6 +407,8 @@ export class GoalsService {
                     perPay: f.perPayCents == null ? null : dollars(f.perPayCents),
                     paysLeft: f.paysLeft,
                     notYet: !!doc.notYet,
+                    /** The phone's tag when that phone added it: the card it showed while saving stays put */
+                    clientId: doc.clientId ?? null,
                     createdAt: doc.createdAt,
                 };
             })

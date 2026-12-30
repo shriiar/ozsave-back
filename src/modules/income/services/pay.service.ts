@@ -50,6 +50,7 @@ export class PayService implements OnModuleInit {
       notes: p.notes ?? null,
       stopped: !!p.endDayKey,
       stoppedOn: p.endDayKey ?? null,
+      clientId: p.clientId ?? null,
       nextPayday: nextPayday(p, addDays(p.generatedThrough > today ? p.generatedThrough : today, 1)),
       createdAt: p.createdAt,
     };
@@ -77,6 +78,11 @@ export class PayService implements OnModuleInit {
   }
 
   async addPay(body: AddPayDto, user: IUser) {
+    // Sent again (the first answer got lost, or "Try again"): this pay is already set up
+    if (body.clientId) {
+      const seen = await this.payModel.findOne({ user: new Types.ObjectId(user._id), clientId: body.clientId }).lean();
+      if (seen) return this.view(seen);
+    }
     this.checkNextPayday(body.nextPayday);
     const pay = await this.payModel.create({
       user: new Types.ObjectId(user._id),
@@ -86,6 +92,7 @@ export class PayService implements OnModuleInit {
       anchor: body.nextPayday,
       generatedThrough: addDays(body.nextPayday, -1),
       notes: body.notes?.trim() || null,
+      ...(body.clientId ? { clientId: body.clientId } : {}),
     });
     // a payday of today shows up straight away
     await this.ensureUpToDate(user._id);
@@ -230,6 +237,8 @@ export class PayService implements OnModuleInit {
       pay: i.pay ?? null,
       notes: i.notes ?? null,
       status: i.status ?? IncomeStatus.confirmed,
+      // the phone's tag for one-off money it added (dated ahead): it finds it here after a lost answer
+      clientId: i.clientId ?? null,
     };
   }
 

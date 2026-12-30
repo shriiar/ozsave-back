@@ -88,6 +88,11 @@ export class Income {
   @Prop({ type: Date, default: null })
   notifiedAt: Date | null;
 
+  // The phone's own tag for income it added (see AddIncomeDto.clientId): a repeated add with the same tag
+  // from the same person is ignored. Older income and paydays don't have one.
+  @Prop({ type: String, required: false })
+  clientId?: string;
+
   @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true })
   addedBy: Types.ObjectId;
 
@@ -126,3 +131,5 @@ IncomeSchema.index({ addedBy: 1, date: -1 });
 // one income per payday of a pay
 IncomeSchema.index({ pay: 1, payday: 1 }, { unique: true, partialFilterExpression: { pay: { $type: 'objectId' } } });
 IncomeSchema.index({ addedBy: 1, amountCents: -1 });
+// one income per phone tag per person (a save sent twice adds it once)
+IncomeSchema.index({ addedBy: 1, clientId: 1 }, { unique: true, partialFilterExpression: { clientId: { $type: 'string' } } });

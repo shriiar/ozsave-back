@@ -326,6 +326,10 @@ export class BillingService {
                     isActive: 1,
                     createdAt: 1,
                     updatedAt: 1,
+                    // The phone's tag for a bill it added: the list keeps the row it showed while saving in place
+                    clientId: 1,
+                    // With the notes the row has every field of the edit sheet, so it opens without waiting
+                    notes: 1,
                 },
             },
             { $sort: { [sortField]: sortOrder, _id: sortOrder } },
@@ -611,6 +615,18 @@ export class BillingService {
             session.startTransaction();
 
             const currentUserId = new Types.ObjectId(user._id);
+
+            // Sent again (the first answer got lost, or "Try again"): you already added this one
+            if (body.clientId) {
+                const seen = await this.billingModel
+                    .findOne({ addedBy: currentUserId, clientId: body.clientId })
+                    .session(session);
+                if (seen) {
+                    await session.commitTransaction();
+                    return seen;
+                }
+            }
+
             // Left out = only you
             const paidById = body.paidBy ? new Types.ObjectId(body.paidBy) : currentUserId;
             const sharedByIds = body.sharedBy?.length ? body.sharedBy.map((id) => new Types.ObjectId(id)) : [paidById];
@@ -739,6 +755,7 @@ export class BillingService {
                 addedBy: currentUserId,
                 updatedBy: currentUserId,
                 house: houseId,
+                ...(body.clientId ? { clientId: body.clientId } : {}),
             });
 
             await billing.save({ session });

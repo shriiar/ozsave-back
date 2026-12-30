@@ -43,6 +43,10 @@ export class Pay {
   @Prop({ type: String, default: null, maxlength: 500 })
   notes: string | null;
 
+  /** The phone's own tag for a pay it set up (see AddPayDto.clientId); older pays don't have one */
+  @Prop({ type: String, required: false })
+  clientId?: string;
+
   createdAt: Date;
   updatedAt: Date;
 }
@@ -53,3 +57,5 @@ PaySchema.virtual('amount').get(function (this: any) {
 });
 PaySchema.set('toJSON', { virtuals: true });
 PaySchema.set('toObject', { virtuals: true });
+// one pay per phone tag per person (a save sent twice sets the pay up once)
+PaySchema.index({ user: 1, clientId: 1 }, { unique: true, partialFilterExpression: { clientId: { $type: 'string' } } });

@@ -5,6 +5,15 @@ import { PayFrequency } from './pay.model';
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export class AddPayDto {
+  // The phone's own tag for this pay: sent again (the first answer got lost, or "Try again"),
+  // the same tag from the same person sets the pay up only once (a second one would double every payday)
+  @ApiProperty({ example: 'c_lq2x9a_7f3k', required: false })
+  @IsOptional()
+  @IsString({ message: 'clientId must be a string' })
+  @MaxLength(64, { message: 'clientId must be at most 64 characters' })
+  @Matches(/^[A-Za-z0-9_-]+$/, { message: 'clientId can only have letters, numbers, - and _' })
+  clientId?: string;
+
   @ApiProperty({ example: 'Woolworths' })
   @IsString() @IsNotEmpty({ message: 'Give the pay a name' })
   @MinLength(3, { message: 'The name needs at least 3 letters' })

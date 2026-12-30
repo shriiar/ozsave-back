@@ -238,6 +238,8 @@ export class IncomeService {
           notes: 1,
           incomeType: 1,
           tags: 1,
+          // The phone's tag for income it added: the list keeps the row it showed while saving in place
+          clientId: 1,
           amountCents: 1,
           amount: { $round: [{ $divide: ["$amountCents", 100] }, 2] },
         },
@@ -340,6 +342,17 @@ export class IncomeService {
       // versions) = still to come, confirmed later like a payday
       const pending = body.source === IncomeSource.estimate || dateToDayKey(date) > todayKey();
 
+      // Sent again (the first answer got lost, or "Try again"): you already added this one
+      if (body.clientId) {
+        const seen = await this.incomeModel
+          .findOne({ addedBy: new Types.ObjectId(user._id), clientId: body.clientId })
+          .session(session);
+        if (seen) {
+          await session.commitTransaction();
+          return seen;
+        }
+      }
+
       const income = new this.incomeModel({
         name: body.name,
         amountCents,
@@ -350,6 +363,7 @@ export class IncomeService {
         files: [],
         notes: body.notes?.trim() || null,
         status: pending ? IncomeStatus.pending : IncomeStatus.confirmed,
+        ...(body.clientId ? { clientId: body.clientId } : {}),
 
         addedBy: new Types.ObjectId(user._id),
         updatedBy: new Types.ObjectId(user._id),

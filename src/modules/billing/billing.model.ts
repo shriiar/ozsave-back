@@ -127,6 +127,11 @@ export class Billing {
   @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'House', required: false, default: null })
   house: Types.ObjectId | null;
 
+  // The phone's own tag for a bill it added (see AddBillingDto.clientId): a repeated add with the same tag
+  // from the same person is ignored. Older bills don't have one.
+  @Prop({ type: String, required: false })
+  clientId?: string;
+
   createdAt: Date;
   updatedAt: Date;
 }
@@ -159,3 +164,8 @@ BillingSchema.set('toObject', { virtuals: true });
  */
 BillingSchema.index({ house: 1, nextRunAt: 1, isActive: 1 });
 BillingSchema.index({ house: 1, createdAt: -1 });
+// One bill per phone tag per person, so a repeated add can't make a second copy even at the same moment
+BillingSchema.index(
+  { addedBy: 1, clientId: 1 },
+  { unique: true, partialFilterExpression: { clientId: { $type: 'string' } } },
+);

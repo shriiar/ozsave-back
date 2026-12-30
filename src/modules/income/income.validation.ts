@@ -10,6 +10,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
   MinLength,
@@ -41,6 +42,15 @@ class FileDto {
 }
 
 export class AddIncomeDto {
+  // The phone's own tag for this income: sent again (the first answer got lost, or "Try again"),
+  // the same tag from the same person is added only once
+  @ApiProperty({ example: 'c_lq2x9a_7f3k', required: false })
+  @IsOptional()
+  @IsString({ message: 'clientId must be a string' })
+  @MaxLength(64, { message: 'clientId must be at most 64 characters' })
+  @Matches(/^[A-Za-z0-9_-]+$/, { message: 'clientId can only have letters, numbers, - and _' })
+  clientId?: string;
+
   @ApiProperty({ example: 'Woolworths Pay' })
   @IsString({ message: 'Income name must be a string' })
   @IsNotEmpty({ message: 'Income name is required' })

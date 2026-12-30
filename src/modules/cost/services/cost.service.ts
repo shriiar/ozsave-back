@@ -360,6 +360,12 @@ export class CostService {
               includesMe: { $in: [new Types.ObjectId(user._id), { $ifNull: ["$sharedBy", []] }] },
               // The phone's tag for a cost it added: the list keeps the row it showed while saving in place
               clientId: 1,
+              // Enough for the edit sheet to open filled in straight from the list, without waiting for the
+              // full cost: who it's split with (ids), the notes, and who added and last changed it (ids)
+              sharedBy: 1,
+              notes: 1,
+              addedBy: 1,
+              updatedBy: 1,
               // from a house you've left: read-only, shown with that house's name
               house: 1,
               pastHouse: {

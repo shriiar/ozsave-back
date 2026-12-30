@@ -67,8 +67,16 @@ export class Goal {
     @Prop({ type: String, default: null, maxlength: 30 })
     icon: string | null;
 
+    // The phone's own tag for a goal it added (see AddGoalDto.clientId): the app shows a new goal the moment
+    // Save is tapped and sends it behind, so a repeated add with the same tag is the same goal. Older goals
+    // don't have one.
+    @Prop({ type: String, required: false })
+    clientId?: string;
+
     createdAt: Date;
     updatedAt: Date;
 }
 
 export const GoalSchema = SchemaFactory.createForClass(Goal);
+// One goal per phone tag per person, so a repeated add can't make a second copy even at the same moment
+GoalSchema.index({ user: 1, clientId: 1 }, { unique: true, partialFilterExpression: { clientId: { $type: 'string' } } });
