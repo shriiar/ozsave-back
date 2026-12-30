@@ -33,6 +33,12 @@ const MAX_YEARS_AHEAD = 5;
 const REMIND_DAYS_BEFORE = 2;
 /** Reminders wait until the morning */
 const REMIND_FROM_HOUR = 9;
+/** Loans from one person to another still waiting to be confirmed (or turned down) at once */
+const MAX_UNCONFIRMED_PER_PAIR = 5;
+/** Steps that send the other person a notification and can be repeated (send, change, cancel, payback, take back),
+ *  per person: enough for anyone, but nobody can flood a housemate with notifications */
+const MAX_SENDS = 20;
+const SENDS_WINDOW_MS = 10 * 60_000;
 
 type LoanDoc = Loan & { _id: Types.ObjectId };
 
@@ -46,6 +52,32 @@ export class LoanService {
     ) { }
 
     private readonly logger = new Logger(LoanService.name);
+
+    /** When each person last did a step that notifies the other one (kept in memory; a restart clears it) */
+    private readonly sends = new Map<string, number[]>();
+
+    private recentSends(user: IUser) {
+        const key = String(user._id);
+        const since = Date.now() - SENDS_WINDOW_MS;
+        const times = (this.sends.get(key) ?? []).filter((t) => t > since);
+        if (times.length) this.sends.set(key, times);
+        else this.sends.delete(key);
+        return times;
+    }
+
+    /** Before sending or changing something: refused once someone has done a lot of these just now.
+     *  Taking something back (cancel) is never refused, but it counts. */
+    private checkSends(user: IUser) {
+        if (this.recentSends(user).length >= MAX_SENDS) {
+            throw new Error("You've made a lot of loan changes just now. Wait a few minutes and try again.");
+        }
+    }
+
+    private countSend(user: IUser) {
+        const times = this.recentSends(user);
+        times.push(Date.now());
+        this.sends.set(String(user._id), times);
+    }
 
     /* ------------------------------ reminders ------------------------------ */
 
@@ -216,6 +248,12 @@ export class LoanService {
         const amountCents = toCents(body.amount);
         if (amountCents <= 0) throw new Error('Invalid request');
         this.checkDueDate(body.dueDate);
+        this.checkSends(user);
+        const unconfirmed = await this.loanModel.countDocuments({ lender, borrower, status: { $in: [LOAN_STATUS.waiting, LOAN_STATUS.declined] } });
+        if (unconfirmed >= MAX_UNCONFIRMED_PER_PAIR) {
+            const name = await this.nameOf(borrower);
+            throw new Error(`${name} already has ${MAX_UNCONFIRMED_PER_PAIR} loans from you that aren't confirmed. Wait for them to answer, or cancel one.`);
+        }
 
         let doc;
         try {
@@ -237,6 +275,7 @@ export class LoanService {
             }
             throw err;
         }
+        this.countSend(user);
         this.notify.loanAdded(user, borrower, amountCents);
         return this.one(doc._id, lender);
     }
@@ -248,6 +287,7 @@ export class LoanService {
         if (loan.status !== LOAN_STATUS.waiting && loan.status !== LOAN_STATUS.declined) {
             throw new Error("This loan is already confirmed, so it can't be changed.");
         }
+        this.checkSends(user);
         const set: Record<string, unknown> = { status: LOAN_STATUS.waiting, respondedAt: null };
         if (body.amount !== undefined && body.amount !== null) {
             const cents = toCents(body.amount);
@@ -266,6 +306,7 @@ export class LoanService {
             { new: true },
         );
         if (!updated) throw new Error('This loan changed. Refresh and try again.');
+        this.countSend(user);
         this.notify.loanChanged(user, loan.borrower, loan.amountCents, updated.amountCents, loan.status === LOAN_STATUS.declined);
         return this.one(loan._id, me);
     }
@@ -275,7 +316,10 @@ export class LoanService {
         const loan = await this.mine(id, user, 'lender');
         const gone = await this.loanModel.findOneAndDelete({ _id: loan._id, status: { $in: [LOAN_STATUS.waiting, LOAN_STATUS.declined] } });
         if (!gone) throw new Error('This loan is confirmed. To let the rest go, choose Forget the rest.');
-        if (gone.status === LOAN_STATUS.waiting) this.notify.loanCancelled(user, loan.borrower, loan.amountCents);
+        if (gone.status === LOAN_STATUS.waiting) {
+            this.countSend(user);
+            this.notify.loanCancelled(user, loan.borrower, loan.amountCents);
+        }
     }
 
     /** "Cara paid me back $200": counts at once */
@@ -429,6 +473,7 @@ export class LoanService {
         const left = this.left(loan);
         if (cents <= 0) throw new Error('Invalid request');
         if (cents > left) throw new Error(`That's more than you owe ${lenderName} on this loan (${money(left)}).`);
+        this.checkSends(user);
         const updated = await this.loanModel.findOneAndUpdate(
             // a second tap at the same moment finds one already waiting
             { _id: loan._id, status: LOAN_STATUS.active, paybacks: { $not: { $elemMatch: { status: PAYBACK_STATUS.waiting } } } },
@@ -436,6 +481,7 @@ export class LoanService {
             { new: true },
         );
         if (!updated) throw new Error(`You already sent ${lenderName} a payback. Refresh and try again.`);
+        this.countSend(user);
         this.notify.loanPaybackSent(user, loan.lender, cents);
         return this.one(loan._id, me);
     }
@@ -452,7 +498,10 @@ export class LoanService {
             { new: true },
         );
         if (!updated) throw new Error("This payback already counted, so it can't be taken back.");
-        if (pb.status === PAYBACK_STATUS.waiting) this.notify.loanPaybackCancelled(user, loan.lender, pb.amountCents);
+        if (pb.status === PAYBACK_STATUS.waiting) {
+            this.countSend(user);
+            this.notify.loanPaybackCancelled(user, loan.lender, pb.amountCents);
+        }
         return this.one(loan._id, me);
     }
 
