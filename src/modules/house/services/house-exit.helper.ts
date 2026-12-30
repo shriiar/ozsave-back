@@ -2,8 +2,8 @@
 //
 // Shared rules for someone leaving a house, whether the admin removes them or they leave themselves.
 // Once someone is out they can't settle up (settling needs both people in the house) and bills can't
-// charge them, so money and bills are sorted out first. Loans too: an open loan either way blocks leaving
-// until it's paid back or the lender lets the rest go; loans never confirmed are just cancelled.
+// charge them, so money and bills are sorted out first. Loans don't matter here: they aren't part of the
+// house, and stay with both people after one of them leaves.
 import mongoose, { ClientSession, Model, Types } from 'mongoose';
 import { Balance } from 'src/modules/balance/balance.model';
 import { Billing } from 'src/modules/billing/billing.model';
@@ -61,24 +61,7 @@ export async function exitBlockers({ balanceModel, billingModel, houseId, member
         .session(session ?? null)
         .lean();
 
-    // Open loans either way (only the two people on a loan are named: the admin just sees that there are some)
-    const loans = await balanceModel.db
-        .collection('loans')
-        .find({ house, status: 'active', $or: [{ lender: member }, { borrower: member }] }, { projection: { lender: 1, borrower: 1, amountCents: 1, paidCents: 1, forgivenCents: 1 }, session })
-        .toArray();
-    const loanPeopleIds = loans.map((l) => (member.equals(l.lender) ? l.borrower : l.lender));
-    const loanPeople = loanPeopleIds.length
-        ? await balanceModel.db.collection('users').find({ _id: { $in: loanPeopleIds } }, { projection: { name: 1 }, session }).toArray()
-        : [];
-    const openLoans = loans.map((l) => {
-        const lending = member.equals(l.lender);
-        const other = lending ? l.borrower : l.lender;
-        const name = String(loanPeople.find((p) => p._id.equals(other))?.name ?? 'Someone').split(' ')[0];
-        const cents = Math.max(0, (l.amountCents || 0) - (l.paidCents || 0) - (l.forgivenCents || 0));
-        return { name, cents, lending };
-    });
-
-    return { owing, onlyThemBills: onlyThem.map(b => String(b.name)), openLoans };
+    return { owing, onlyThemBills: onlyThem.map(b => String(b.name)) };
 }
 
 export type ExitStep = { key: 'settle' | 'bills' | 'admin'; done: boolean; title: string; items: string[] };
@@ -98,35 +81,20 @@ export async function exitChecklist({ balanceModel, billingModel, houseId, membe
     const who = you ? 'you' : name;
     const house = new mongoose.Types.ObjectId(String(houseId));
     const member = new mongoose.Types.ObjectId(String(memberId));
-    const { owing, onlyThemBills, openLoans } = await exitBlockers({ balanceModel, billingModel, houseId: house, memberId: member });
+    const { owing, onlyThemBills } = await exitBlockers({ balanceModel, billingModel, houseId: house, memberId: member });
     const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-    // Loans sit with settling up, so app versions from before loans still show them
-    const loanItems = you
-        ? openLoans.map((l) =>
-            l.lending
-                ? `${l.name} still owes you ${money(l.cents)} on a loan: they pay it back, or you choose Forget the rest`
-                : `You still owe ${l.name} ${money(l.cents)} on a loan`,
-        )
-        : openLoans.length
-            ? [`${name} has ${openLoans.length === 1 ? 'a loan' : `${openLoans.length} loans`} with someone to sort out first`]
-            : [];
-    const settleTitle = owing.length
-        ? (you ? 'Settle up with everyone' : `${name} settles up with everyone`)
-        : openLoans.length
-            ? (you ? 'Sort out your loans' : `${name} sorts out their loans`)
-            : 'Settled up';
+    const settleTitle = owing.length ? (you ? 'Settle up with everyone' : `${name} settles up with everyone`) : 'Settled up';
 
     const steps: ExitStep[] = [
         {
             key: 'settle',
-            done: owing.length === 0 && openLoans.length === 0,
+            done: owing.length === 0,
             title: settleTitle,
             items: [
                 ...owing.map((o) => {
                     if (you) return o.youOwe ? `You owe ${o.name} ${money(o.cents)}` : `${o.name} owes you ${money(o.cents)}: they settle up with you, then you accept it`;
                     return o.youOwe ? `${name} owes ${o.name} ${money(o.cents)}` : `${o.name} owes ${name} ${money(o.cents)}`;
                 }),
-                ...loanItems,
             ],
         },
         {
@@ -172,7 +140,7 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
     const who = you ? 'You' : name || 'This member';
     const problems: string[] = [];
 
-    const { owing, onlyThemBills, openLoans } = await exitBlockers({ balanceModel, billingModel, houseId: house, memberId: member, session });
+    const { owing, onlyThemBills } = await exitBlockers({ balanceModel, billingModel, houseId: house, memberId: member, session });
 
     // 1) Money owing either way
     if (owing.length) {
@@ -188,21 +156,7 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
         );
     }
 
-    // 2b) An open loan either way (paid back, or the lender lets the rest go, first)
-    if (openLoans.length) {
-        problems.push(
-            you
-                ? `You still have ${openLoans.length === 1 ? 'a loan' : `${openLoans.length} loans`} to sort out. ${openLoans.length === 1 ? "It's" : "They're"} paid back, or the person who lent the money chooses Forget the rest.`
-                : `${who} still has ${openLoans.length === 1 ? 'a loan' : `${openLoans.length} loans`} with someone to sort out first.`,
-        );
-    }
-
     if (problems.length) throw new Error(problems.join(' '));
-
-    // Loans never confirmed (waiting, or turned down) counted for nothing: they go
-    await balanceModel.db
-        .collection('loans')
-        .deleteMany({ house, status: { $in: ['waiting', 'declined'] }, $or: [{ lender: member }, { borrower: member }] }, { session });
 
     // 3) Bills they pay go with them: the money comes from them, so each becomes their own bill (no
     //    house, split with only them) and everyone else is taken off it. Nobody else ends up paying a bill

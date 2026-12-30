@@ -1,12 +1,19 @@
-// A loan: money one housemate lends another. It's a private deal between the two of them, so it never
-// touches costs, the house balance ("who pays who"), spending, the dashboard or goals, and only the
-// lender and the borrower ever see it.
+// A loan: money lent between two people. It's a private record between them, so it never touches costs,
+// the house balance ("who owes whom"), spending, the dashboard or goals.
 //
-//   waiting   the lender added it; the borrower hasn't said it's right yet (it counts for nothing yet)
-//   declined  the borrower said it isn't right; the lender can change it and send it again, or cancel it
-//   active    the borrower confirmed it; paybacks count against it
-//   repaid    paid back in full
-//   forgiven  the lender let the rest go ("Forget the rest")
+// Who it's with:
+//   - a housemate (or someone who was one): both people are on it (lender and borrower), both see it
+//     and hear about every change
+//   - anyone else, by name ("Mum"): only the person who added it is on it; `otherName` is the other side
+//     (lender or borrower is null) and only they see it
+// The person who added it (`owner`) is the only one who can change the total, note or date, or delete it.
+// Payments count as soon as they're added. Each person can change or delete the payments they added;
+// the owner can change or delete any.
+//
+//   active    money is still owed
+//   repaid    paid back in full (or the owner lowered the total to what's been paid)
+//   forgiven  from before: the lender let the rest go ("Forget the rest"); shown like repaid
+//   waiting / declined: from before; loans no longer wait to be confirmed (see LoanService.onModuleInit)
 import { Prop, Schema, SchemaFactory } from "@nestjs/mongoose";
 import mongoose, { Document, Types } from "mongoose";
 
@@ -21,13 +28,12 @@ export const LOAN_STATUS = {
 } as const;
 export type LoanStatus = (typeof LOAN_STATUS)[keyof typeof LOAN_STATUS];
 
-/** A loan still being sorted out: it blocks leaving the house (waiting and declined ones are just cancelled) */
-export const OPEN_LOAN: LoanStatus[] = [LOAN_STATUS.active];
-
 export const PAYBACK_STATUS = {
-  /** the borrower says they paid it; the lender hasn't accepted it yet */
+  /** from before: the borrower said they paid it and the lender hadn't accepted it yet */
   waiting: "waiting",
+  /** counts (every payment does now) */
   accepted: "accepted",
+  /** from before */
   rejected: "rejected",
 } as const;
 export type PaybackStatus = (typeof PAYBACK_STATUS)[keyof typeof PAYBACK_STATUS];
@@ -42,13 +48,14 @@ export class Payback {
   @Prop({ type: Date, default: Date.now })
   date: Date;
 
-  @Prop({ type: String, enum: Object.values(PAYBACK_STATUS), required: true })
+  /** Always "accepted" now (kept so app versions from before still read it) */
+  @Prop({ type: String, enum: Object.values(PAYBACK_STATUS), default: PAYBACK_STATUS.accepted })
   status: PaybackStatus;
 
   @Prop({ type: String, default: null, trim: true })
   note?: string | null;
 
-  /** The borrower (a payback they say they made) or the lender ("Cara paid me back", counts at once) */
+  /** Who added it: they (and the loan's owner) can change or delete it */
   @Prop({ type: mongoose.Schema.Types.ObjectId, ref: "User", required: true })
   addedBy: Types.ObjectId;
 
@@ -59,23 +66,30 @@ export const PaybackSchema = SchemaFactory.createForClass(Payback);
 
 @Schema({ timestamps: true, autoIndex: true })
 export class Loan {
-  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: "House", required: true, index: true })
-  house: Types.ObjectId;
+  /** Who added it: the only one who can change the total, note or date, or delete it */
+  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true })
+  owner: Types.ObjectId;
 
-  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: "User", required: true })
-  lender: Types.ObjectId;
+  /** null when the lender is someone outside the app (otherName) */
+  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: "User", default: null })
+  lender: Types.ObjectId | null;
 
-  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: "User", required: true })
-  borrower: Types.ObjectId;
+  /** null when the borrower is someone outside the app (otherName) */
+  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: "User", default: null })
+  borrower: Types.ObjectId | null;
+
+  /** The other side's name when they aren't in the app ("Mum"); null for a loan between two people in the app */
+  @Prop({ type: String, default: null, trim: true })
+  otherName?: string | null;
 
   @Prop({ type: Number, required: true, min: 1 })
   amountCents: number;
 
-  /** Sum of the accepted paybacks */
+  /** Sum of the payments */
   @Prop({ type: Number, default: 0, min: 0 })
   paidCents: number;
 
-  /** What was let go with "Forget the rest" */
+  /** From before: what was let go with "Forget the rest" */
   @Prop({ type: Number, default: 0, min: 0 })
   forgivenCents: number;
 
@@ -86,17 +100,17 @@ export class Loan {
   @Prop({ type: String, default: null })
   dueDate?: string | null;
 
-  @Prop({ type: String, enum: Object.values(LOAN_STATUS), default: LOAN_STATUS.waiting, index: true })
+  @Prop({ type: String, enum: Object.values(LOAN_STATUS), default: LOAN_STATUS.active, index: true })
   status: LoanStatus;
 
   @Prop({ type: [PaybackSchema], default: [] })
   paybacks: Payback[];
 
-  /** When the borrower confirmed or declined it */
+  /** From before: when the borrower confirmed or declined it */
   @Prop({ type: Date, default: null })
   respondedAt?: Date | null;
 
-  /** When it was paid back in full or forgiven */
+  /** When it was paid back in full */
   @Prop({ type: Date, default: null })
   closedAt?: Date | null;
 
@@ -104,7 +118,7 @@ export class Loan {
   @Prop({ type: Date, default: null })
   remindedAt?: Date | null;
 
-  /** The lender's phone tag: sending the same add again returns this loan instead of a second one */
+  /** The phone's tag: sending the same add again returns this loan instead of a second one */
   @Prop({ type: String, default: undefined })
   clientId?: string;
 
@@ -114,6 +128,6 @@ export class Loan {
 
 export const LoanSchema = SchemaFactory.createForClass(Loan);
 
-LoanSchema.index({ house: 1, lender: 1, status: 1 });
-LoanSchema.index({ house: 1, borrower: 1, status: 1 });
-LoanSchema.index({ lender: 1, clientId: 1 }, { unique: true, partialFilterExpression: { clientId: { $type: "string" } }, name: "loan_lender_clientId" });
+LoanSchema.index({ lender: 1, status: 1 });
+LoanSchema.index({ borrower: 1, status: 1 });
+LoanSchema.index({ owner: 1, clientId: 1 }, { unique: true, partialFilterExpression: { clientId: { $type: "string" } }, name: "loan_owner_clientId" });

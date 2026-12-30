@@ -60,6 +60,19 @@ function firstName(name?: string) {
     return String(name ?? '').trim().split(/\s+/)[0] || 'Someone';
 }
 
+/** "tomorrow", "today" or "Friday 5 Mar": how far away a day is */
+function whenLabel(dueDay: string, today: string) {
+    const days = Math.round((Date.parse(`${dueDay}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+    if (days <= 0) return 'today';
+    if (days === 1) return 'tomorrow';
+    return dayLabel(dueDay);
+}
+
+/** "Friday 5 Mar" */
+function dayLabel(day: string) {
+    return new Date(`${day}T12:00:00Z`).toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+
 /** "$40.00 · paid by you · your share $13.33" */
 function amountLine(item: Shared, userId: string, sharePrefix = 'your share') {
     // just yours (a personal bill's cost): the amount says it all
@@ -357,68 +370,89 @@ export class NotificationService {
     }
 
     /* ------------------------------ loans ------------------------------ */
-    // Only the lender and the borrower ever hear about a loan. Neither changes the house balance.
+    // Only the two people on a loan hear about it (a loan with someone outside the app tells no one).
+    // A loan never changes the house balance. Every change tells the other person what changed.
 
-    loanAdded(lender: Actor, borrower: Id, cents: number) {
-        this.fire([{ to: borrower, title: `${firstName(lender.name)} says they lent you ${money(cents)}`, body: "Confirm it if that's right. It's kept apart from your balance.", data: { type: 'loan' } }]);
+    loanAdded(by: Actor, to: Id, cents: number, theyLent: boolean, note: string | null) {
+        const who = firstName(by.name);
+        const why = note ? ` for ${note}` : '';
+        this.fire([{
+            to,
+            title: theyLent ? `${who} lent you ${money(cents)}${why}` : `${who} borrowed ${money(cents)} from you${why}`,
+            body: `It's under Loans on your Dashboard. If it's not right, open it and tell ${who}.`,
+            data: { type: 'loan' },
+        }]);
     }
 
-    loanChanged(lender: Actor, borrower: Id, beforeCents: number, afterCents: number, wasDeclined: boolean) {
-        const what = beforeCents === afterCents ? money(afterCents) : `${money(afterCents)} (was ${money(beforeCents)})`;
-        this.fire([{ to: borrower, title: `${firstName(lender.name)} ${wasDeclined ? 'sent the loan again' : 'changed the loan'}: ${what}`, body: "Confirm it if that's right.", data: { type: 'loan' } }]);
+    loanChanged(by: Actor, to: Id, c: { beforeCents: number; afterCents: number; leftCents: number; noteChanged: boolean; dateChanged: boolean; dueDate: string | null }) {
+        const who = firstName(by.name);
+        const parts: string[] = [];
+        if (c.beforeCents !== c.afterCents) parts.push(`total ${money(c.afterCents)} (was ${money(c.beforeCents)})`);
+        if (c.dateChanged) parts.push(c.dueDate ? `pay back by ${dayLabel(c.dueDate)}` : 'no pay-back date');
+        if (c.noteChanged) parts.push('the note');
+        const what = parts.length ? parts.join(', ') : 'the loan';
+        this.fire([{
+            to,
+            title: `${who} changed a loan: ${what}`,
+            body: c.leftCents > 0 ? `${money(c.leftCents)} still to pay back.` : 'It is now paid back.',
+            data: { type: 'loan' },
+        }]);
     }
 
-    loanCancelled(lender: Actor, borrower: Id, cents: number) {
-        this.fire([{ to: borrower, title: `${firstName(lender.name)} cancelled a ${money(cents)} loan`, body: 'You owe them nothing for it.', data: { type: 'loan' } }]);
+    loanDeleted(by: Actor, to: Id, cents: number, theyLent: boolean) {
+        const who = firstName(by.name);
+        this.fire([{ to, title: `${who} deleted a ${money(cents)} loan`, body: theyLent ? 'You owe them nothing for it.' : "They're not paying it back through the app any more.", data: { type: 'loan' } }]);
     }
 
-    loanConfirmed(borrower: Actor, lender: Id, cents: number) {
-        this.fire([{ to: lender, title: `${firstName(borrower.name)} confirmed your ${money(cents)} loan`, body: "You'll see it under Loans until it's paid back.", data: { type: 'loan' } }]);
+    loanWrong(by: Actor, to: Id, cents: number, message: string | null) {
+        const who = firstName(by.name);
+        this.fire([{ to, title: `${who} says the ${money(cents)} loan isn't right`, body: message ? `"${message}"` : 'Open it to check, and change it if needed.', data: { type: 'loan' } }]);
     }
 
-    loanDeclined(borrower: Actor, lender: Id, cents: number) {
-        this.fire([{ to: lender, title: `${firstName(borrower.name)} says the ${money(cents)} loan isn't right`, body: 'You can change it and send it again, or cancel it.', data: { type: 'loan' } }]);
+    loanPaymentAdded(by: Actor, to: Id, cents: number, leftCents: number, totalCents: number, theyPaid: boolean) {
+        const who = firstName(by.name);
+        this.fire([{
+            to,
+            title: theyPaid ? `${who} paid you back ${money(cents)}` : `${who} says you paid back ${money(cents)}`,
+            body: leftCents > 0 ? `${money(leftCents)} of ${money(totalCents)} still to pay back.` : 'The loan is paid back.',
+            data: { type: 'loan' },
+        }]);
     }
 
-    loanPaybackSent(borrower: Actor, lender: Id, cents: number) {
-        this.fire([{ to: lender, title: `${firstName(borrower.name)} says they paid you back ${money(cents)}`, body: 'Accept it if you got the money.', data: { type: 'loan' } }]);
+    loanPaymentChanged(by: Actor, to: Id, beforeCents: number, afterCents: number, leftCents: number, totalCents: number, theirOwn: boolean) {
+        const who = firstName(by.name);
+        const whose = theirOwn ? 'their' : 'your';
+        const what = beforeCents === afterCents ? `${whose} ${money(afterCents)} payment` : `${whose} payment to ${money(afterCents)} (was ${money(beforeCents)})`;
+        this.fire([{
+            to,
+            title: `${who} changed ${what}`,
+            body: leftCents > 0 ? `${money(leftCents)} of ${money(totalCents)} still to pay back.` : 'The loan is paid back.',
+            data: { type: 'loan' },
+        }]);
     }
 
-    loanPaybackCancelled(borrower: Actor, lender: Id, cents: number) {
-        this.fire([{ to: lender, title: `${firstName(borrower.name)} cancelled a ${money(cents)} payback`, body: 'Nothing changed on the loan.', data: { type: 'loan' } }]);
+    loanPaymentDeleted(by: Actor, to: Id, cents: number, leftCents: number, totalCents: number, theirOwn: boolean) {
+        const who = firstName(by.name);
+        this.fire([{
+            to,
+            title: `${who} deleted ${theirOwn ? 'their' : 'your'} ${money(cents)} payment`,
+            body: `${money(leftCents)} of ${money(totalCents)} still to pay back.`,
+            data: { type: 'loan' },
+        }]);
     }
 
-    loanPaybackAccepted(lender: Actor, borrower: Id, cents: number, leftCents: number) {
-        this.fire([{ to: borrower, title: `${firstName(lender.name)} accepted your ${money(cents)} payback`, body: leftCents > 0 ? `${money(leftCents)} left to pay back.` : 'The loan is paid back.', data: { type: 'loan' } }]);
-    }
-
-    loanPaybackRejected(lender: Actor, borrower: Id, cents: number) {
-        this.fire([{ to: borrower, title: `${firstName(lender.name)} didn't accept your ${money(cents)} payback`, body: 'You can cancel it and send it again.', data: { type: 'loan' } }]);
-    }
-
-    loanPaybackRecorded(lender: Actor, borrower: Id, cents: number, leftCents: number) {
-        this.fire([{ to: borrower, title: `${firstName(lender.name)} got ${money(cents)} back from you`, body: leftCents > 0 ? `${money(leftCents)} left to pay back.` : 'The loan is paid back.', data: { type: 'loan' } }]);
-    }
-
-    loanPaybackRemoved(lender: Actor, borrower: Id, cents: number) {
-        this.fire([{ to: borrower, title: `${firstName(lender.name)} removed a ${money(cents)} payback`, body: 'You owe that amount on the loan again.', data: { type: 'loan' } }]);
-    }
-
-    /** "$700.00 to Ava by tomorrow": the borrower, from 2 days before the pay-back-by date */
+    /** "Pay Ava back by tomorrow": the borrower, from 2 days before the pay-back-by date */
     loanReminder(borrower: Id, lenderName: string, cents: number, dueDay: string, today: string) {
-        const days = Math.round((Date.parse(`${dueDay}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
-        const when =
-            days <= 0
-                ? 'today'
-                : days === 1
-                  ? 'tomorrow'
-                  : new Date(`${dueDay}T12:00:00Z`).toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' });
-        const who = firstName(lenderName) || 'your housemate';
+        const when = whenLabel(dueDay, today);
+        const who = firstName(lenderName) || 'them';
         this.fire([{ to: borrower, title: `Pay ${who} back by ${when}`, body: `${money(cents)} is left on the loan from ${who}.`, data: { type: 'loan' } }]);
     }
 
-    loanForgiven(lender: Actor, borrower: Id, cents: number) {
-        this.fire([{ to: borrower, title: `${firstName(lender.name)} let the rest of the loan go`, body: `You don't need to pay back the ${money(cents)} that was left.`, data: { type: 'loan' } }]);
+    /** "Mum should pay you back by tomorrow": the lender, when the borrower isn't in the app */
+    loanDueBack(lender: Id, borrowerName: string, cents: number, dueDay: string, today: string) {
+        const when = whenLabel(dueDay, today);
+        const who = firstName(borrowerName) || 'They';
+        this.fire([{ to: lender, title: `${who} should pay you back by ${when}`, body: `${money(cents)} is left on the loan.`, data: { type: 'loan' } }]);
     }
 
     joinApproved(userId: Id, houseName: string, admin: Actor) {

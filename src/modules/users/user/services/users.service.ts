@@ -194,7 +194,7 @@ async getProfile(user: IFullUser) {
 	 */
 	async deleteAccount(user: IUser, appleAuthorizationCode?: string) {
 		const myId = new Types.ObjectId(String(user._id));
-		const me = await this.userModel.findById(myId).select('+appleId house deletedAt').lean();
+		const me = await this.userModel.findById(myId).select('+appleId house deletedAt name').lean();
 		if (!me || me.deletedAt) throw new NotFoundException('Account not found');
 
 		let deleteHouseId: Types.ObjectId | null = null;
@@ -249,6 +249,23 @@ async getProfile(user: IFullUser) {
 			await this.billingModel.deleteMany({ house: null, paidBy: myId }, { session });
 			await model('UserAnalytics')?.deleteMany({ user: myId }, { session });
 			await model('HouseJoinRequest')?.deleteMany({ user: myId }, { session });
+			// Loans: one with someone outside the app was only theirs, so it goes. One with another person in the
+			// app stays for that person, with this person's name only (and it becomes theirs to change).
+			const loans = model('Loan');
+			if (loans) {
+				const myName = String(me.name ?? '').trim() || 'Someone';
+				await loans.deleteMany({ otherName: { $nin: [null, ''] }, $or: [{ lender: myId }, { borrower: myId }] }, { session });
+				await loans.updateMany(
+					{ lender: myId, borrower: { $ne: null } },
+					[{ $set: { lender: null, otherName: myName, owner: '$borrower', clientId: '$$REMOVE' } }],
+					{ session },
+				);
+				await loans.updateMany(
+					{ borrower: myId, lender: { $ne: null } },
+					[{ $set: { borrower: null, otherName: myName, owner: '$lender', clientId: '$$REMOVE' } }],
+					{ session },
+				);
+			}
 			// Scan counts from the old daily limit (no model any more; the rows expire on their own within 90 days)
 			await this.connection.collection('aiusages').deleteMany({ user: myId }, { session });
 

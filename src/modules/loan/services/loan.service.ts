@@ -1,15 +1,17 @@
-// Loans between two housemates (see ../loan.model.ts). In short:
-//   1. The lender adds it ("I lent Cara $1,000"). It counts for nothing until Cara confirms it.
-//   2. Cara confirms it (now it's a loan) or says it isn't right (the lender can change it and send it again,
-//      or cancel it).
-//   3. Paying back, in as many parts as they like:
-//        - Cara says they paid some back; the lender accepts it before it counts (like settling up), or
-//        - the lender records "Cara paid me back" (counts at once: the person owed saying so is enough).
-//      Paid back in full, it's done. The lender can also let the rest go ("Forget the rest").
-// With a pay-back-by date, the borrower gets one reminder from 2 days before it (reminderCron).
-// Only the lender and the borrower can see or touch a loan. Nothing here reads or writes costs, balances,
-// goals or spending: a loan never changes "who pays who". Both people hear about every step.
-import { Injectable, Logger } from '@nestjs/common';
+// Loans (see ../loan.model.ts). In short:
+//   1. Someone adds a loan: "I lent Cara $1,000" or "I borrowed $50 from Mum". It counts straight away.
+//      Cara (a housemate) sees it and gets a notification; Mum isn't in the app, so only the person who
+//      added it sees that one.
+//   2. Only the person who added it can change the total, note or date, or delete it. The other person
+//      can tell them it's wrong (a message, nothing more).
+//   3. Payments count as soon as they're added, by either person. Each person can change or delete their
+//      own; the person who added the loan can change or delete any. Never more than what's left.
+//      Paid back in full, the loan is done; a change that leaves money owed opens it again.
+// With a pay-back-by date, one reminder goes out from 2 days before it: to the borrower, or to the person
+// who added it when the borrower isn't in the app (reminderCron).
+// Nothing here reads or writes costs, balances, goals or spending: a loan never changes "who owes whom".
+// Loans don't belong to a house: they stay for both people when one leaves, and work with no house at all.
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { DateTime } from 'luxon';
 import { InjectModel } from '@nestjs/mongoose';
@@ -21,29 +23,35 @@ import { User } from 'src/modules/users/user/users.model';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { toCents } from 'src/utils';
 import { LOAN_STATUS, Loan, PAYBACK_STATUS } from '../loan.model';
-import { AddLoanDto, EditLoanDto, PaybackDto } from '../loan.validation';
+import { AddLoanDto, EditLoanDto, EditPaybackDto, PaybackDto, WrongDto } from '../loan.validation';
 
 const money = (cents: number) => `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const dollars = (cents: number) => Number(((cents || 0) / 100).toFixed(2));
 const oid = (id: any) => new Types.ObjectId(String(id?._id ?? id));
-/** Paid back or forgiven loans still show for this long */
+const same = (a: any, b: any) => !!a && !!b && String(a?._id ?? a) === String(b?._id ?? b);
+/** Paid back loans still show for this long */
 const CLOSED_SHOWN_DAYS = 30;
 const MAX_YEARS_AHEAD = 5;
 /** The pay-back-by reminder goes out this many days ahead (or straight away if the date is nearer) */
 const REMIND_DAYS_BEFORE = 2;
 /** Reminders wait until the morning */
 const REMIND_FROM_HOUR = 9;
-/** Loans from one person to another still waiting to be confirmed (or turned down) at once */
-const MAX_UNCONFIRMED_PER_PAIR = 5;
-/** Steps that send the other person a notification and can be repeated (send, change, cancel, payback, take back),
- *  per person: enough for anyone, but nobody can flood a housemate with notifications */
+/** Open loans between the same two people at once: plenty for anyone, but nobody can pile them on a housemate */
+const MAX_OPEN_PER_PAIR = 20;
+/** Open loans with people outside the app, per person */
+const MAX_OPEN_OUTSIDE = 200;
+/** Payments on one loan */
+const MAX_PAYMENTS = 300;
+/** Steps that send the other person a notification (add, change, delete, payments, "it's wrong"), per person:
+ *  enough for anyone, but nobody can flood a housemate with notifications */
 const MAX_SENDS = 20;
 const SENDS_WINDOW_MS = 10 * 60_000;
+const OPEN = [LOAN_STATUS.active];
 
 type LoanDoc = Loan & { _id: Types.ObjectId };
 
 @Injectable()
-export class LoanService {
+export class LoanService implements OnModuleInit {
     constructor(
         @InjectModel(Loan.name) private readonly loanModel: Model<Loan>,
         @InjectModel(House.name) private readonly houseModel: Model<House>,
@@ -52,6 +60,49 @@ export class LoanService {
     ) { }
 
     private readonly logger = new Logger(LoanService.name);
+
+    /* ------------------------------ loans from before ------------------------------ */
+
+    /**
+     * Loans made before they counted straight away: once, at start-up (each step finds nothing the next time).
+     *  - the lender added every one of them, so they're its owner
+     *  - waiting to be confirmed: now a loan; turned down: gone (it never counted)
+     *  - a payment waiting to be accepted counts now (up to what's left); a rejected one is gone
+     */
+    async onModuleInit() {
+        try {
+            const c = this.loanModel.collection;
+            await c.updateMany({ owner: { $exists: false } }, [{ $set: { owner: '$lender' } }]);
+            await c.deleteMany({ status: LOAN_STATUS.declined });
+            await c.updateMany({ status: LOAN_STATUS.waiting }, { $set: { status: LOAN_STATUS.active } });
+            const old = await c.find({ 'paybacks.status': { $in: [PAYBACK_STATUS.waiting, PAYBACK_STATUS.rejected] } }).toArray();
+            for (const l of old) {
+                let room = Math.max(0, (l.amountCents || 0) - (l.forgivenCents || 0));
+                const kept: any[] = [];
+                // oldest first, so the ones that already counted keep their place
+                for (const p of [...(l.paybacks ?? [])].sort((a: any, b: any) => +new Date(a.date) - +new Date(b.date))) {
+                    if (p.status === PAYBACK_STATUS.rejected) continue;
+                    if (p.status === PAYBACK_STATUS.waiting && p.amountCents > room) continue;
+                    room -= p.amountCents;
+                    kept.push({ ...p, status: PAYBACK_STATUS.accepted });
+                }
+                const paid = kept.reduce((s, p) => s + p.amountCents, 0);
+                const full = l.status === LOAN_STATUS.active && paid + (l.forgivenCents || 0) >= l.amountCents;
+                await c.updateOne(
+                    { _id: l._id },
+                    { $set: { paybacks: kept, paidCents: paid, ...(full ? { status: LOAN_STATUS.repaid, closedAt: new Date() } : {}) } },
+                );
+            }
+            // Indexes from before: loans belonged to a house, and the lender's tag was unique per lender
+            for (const name of ['loan_lender_clientId', 'house_1', 'house_1_lender_1_status_1', 'house_1_borrower_1_status_1']) {
+                await c.dropIndex(name).catch(() => undefined);
+            }
+        } catch (e: any) {
+            this.logger.error(`moving loans from before failed: ${e?.message ?? e}`, e?.stack);
+        }
+    }
+
+    /* ------------------------------ too many at once ------------------------------ */
 
     /** When each person last did a step that notifies the other one (kept in memory; a restart clears it) */
     private readonly sends = new Map<string, number[]>();
@@ -65,8 +116,8 @@ export class LoanService {
         return times;
     }
 
-    /** Before sending or changing something: refused once someone has done a lot of these just now.
-     *  Taking something back (cancel) is never refused, but it counts. */
+    /** Before something that notifies the other person: refused once someone has done a lot of these just now.
+     *  Taking something away (deleting a loan or a payment) is never refused, but it counts. */
     private checkSends(user: IUser) {
         if (this.recentSends(user).length >= MAX_SENDS) {
             throw new Error("You've made a lot of loan changes just now. Wait a few minutes and try again.");
@@ -82,9 +133,10 @@ export class LoanService {
     /* ------------------------------ reminders ------------------------------ */
 
     /**
-     * Every hour, from 9am: "$700.00 to Ava by Friday". Once per loan, to the borrower, when the pay-back-by
-     * date is 2 days away or nearer and it isn't paid back yet. Changing the date sends a new one
-     * (edit sets remindedAt back to null). A date that has already gone by gets none.
+     * Every hour, from 9am: "Pay Ava back by Friday". Once per loan, when the pay-back-by date is 2 days away
+     * or nearer and it isn't paid back yet. To the borrower; when the borrower isn't in the app ("I lent Mum"),
+     * to the person who lent it instead. Changing the date sends a new one (edit sets remindedAt back to null).
+     * A date that has already gone by gets none.
      */
     @Cron('15 * * * *')
     async reminderCron() {
@@ -102,15 +154,21 @@ export class LoanService {
         const due = await this.loanModel
             .find({ status: LOAN_STATUS.active, remindedAt: null, dueDate: { $gte: today, $lte: addDays(today, REMIND_DAYS_BEFORE) } })
             .populate('lender', 'name')
+            .populate('borrower', 'name')
             .lean();
         let sent = 0;
-        for (const loan of due) {
+        for (const loan of due as any[]) {
             // mark first, so a slow push (or a second server) never reminds twice
             const claimed = await this.loanModel.updateOne({ _id: loan._id, remindedAt: null, status: LOAN_STATUS.active }, { $set: { remindedAt: new Date() } });
             if (!claimed.modifiedCount) continue;
             const left = this.left(loan);
             if (left <= 0) continue;
-            this.notify.loanReminder(loan.borrower, String((loan.lender as any)?.name ?? ''), left, String(loan.dueDate), today);
+            if (loan.borrower) {
+                const lenderName = loan.lender ? String(loan.lender?.name ?? '') : String(loan.otherName ?? '');
+                this.notify.loanReminder(loan.borrower._id ?? loan.borrower, lenderName, left, String(loan.dueDate), today);
+            } else if (loan.lender) {
+                this.notify.loanDueBack(loan.lender._id ?? loan.lender, String(loan.otherName ?? ''), left, String(loan.dueDate), today);
+            } else continue;
             sent++;
         }
         if (sent) this.logger.log(`Sent ${sent} loan reminder(s) for ${today}`);
@@ -118,11 +176,6 @@ export class LoanService {
     }
 
     /* ------------------------------ helpers ------------------------------ */
-
-    private async bothInHouse(houseId: any, a: Types.ObjectId, b: Types.ObjectId) {
-        const house = await this.houseModel.findOne({ _id: oid(houseId), members: { $all: [a, b] } }).select('_id').lean();
-        return !!house;
-    }
 
     private async nameOf(id: any) {
         const u = await this.userModel.findById(oid(id)).select('name').lean();
@@ -137,11 +190,39 @@ export class LoanService {
         if (day > addDays(today, 366 * MAX_YEARS_AHEAD)) throw new Error('Pick a date within 5 years');
     }
 
-    /** A loan in my house where I'm the lender or the borrower (as asked) */
-    private async mine(id: string, user: IUser, role: 'lender' | 'borrower'): Promise<LoanDoc> {
-        if (!Types.ObjectId.isValid(id) || !user.house) throw new Error('Loan not found');
-        const loan = await this.loanModel.findOne({ _id: oid(id), house: oid(user.house), [role]: oid(user._id) }).lean<LoanDoc>();
+    /** A payment's day: today unless given; never later than today, never more than 5 years ago */
+    private paymentDate(day: string | undefined) {
+        if (!day) return new Date();
+        const today = todayKey();
+        if (!isDayKey(day)) throw new Error('The date must look like 2027-03-01');
+        if (day > today) throw new Error("A payment can't be in the future");
+        if (day < addDays(today, -366 * MAX_YEARS_AHEAD)) throw new Error('Pick a date within the last 5 years');
+        return day === today ? new Date() : new Date(`${day}T12:00:00Z`);
+    }
+
+    private cleanName(name: string | undefined) {
+        const n = String(name ?? '').replace(/\s+/g, ' ').trim();
+        if (!n) throw new Error('Type their name');
+        if (n.length > 60) throw new Error('Keep the name under 60 characters');
+        return n;
+    }
+
+    /** A loan I'm on (as the lender, the borrower or the person who added it) */
+    private async mine(id: string, user: IUser): Promise<LoanDoc> {
+        if (!Types.ObjectId.isValid(id)) throw new Error('Loan not found');
+        const me = oid(user._id);
+        const loan = await this.loanModel.findOne({ _id: oid(id), $or: [{ lender: me }, { borrower: me }, { owner: me }] }).lean<LoanDoc>();
         if (!loan) throw new Error('Loan not found');
+        return loan;
+    }
+
+    /** A loan I added (the only kind I can change or delete) */
+    private async owned(id: string, user: IUser): Promise<LoanDoc> {
+        const loan = await this.mine(id, user);
+        if (!same(loan.owner, user._id)) {
+            const who = await this.nameOf(loan.owner);
+            throw new Error(`${who} added this loan, so only ${who} can change it. You can tell them it's wrong.`);
+        }
         return loan;
     }
 
@@ -149,24 +230,37 @@ export class LoanService {
         return Math.max(0, loan.amountCents - (loan.paidCents || 0) - (loan.forgivenCents || 0));
     }
 
-    /** A closed loan can't still have a payback waiting: those are turned down */
-    private async closeWaitingPaybacks(id: Types.ObjectId) {
-        await this.loanModel.updateOne(
-            { _id: id },
-            { $set: { 'paybacks.$[w].status': PAYBACK_STATUS.rejected, 'paybacks.$[w].respondedAt': new Date() } },
-            { arrayFilters: [{ 'w.status': PAYBACK_STATUS.waiting }] },
-        );
+    /** The other person on a loan when they're in the app (null for a loan with someone outside it) */
+    private otherUser(loan: Pick<Loan, 'lender' | 'borrower'>, me: Types.ObjectId): Types.ObjectId | null {
+        const other = same(loan.lender, me) ? loan.borrower : loan.lender;
+        return other ? oid(other) : null;
     }
 
-    /** A loan as one of its two people sees it */
+    /** status/closedAt for a paid total: paid in full closes it, anything left opens it again */
+    private closeIfPaid(amountCents: number, paidCents: number, forgivenCents = 0) {
+        return paidCents + forgivenCents >= amountCents
+            ? { status: LOAN_STATUS.repaid, closedAt: new Date() }
+            : { status: LOAN_STATUS.active, closedAt: null };
+    }
+
+    /** A loan as one of its people sees it */
     private shape(loan: any, me: Types.ObjectId) {
-        const lending = me.equals(loan.lender?._id ?? loan.lender);
-        const other = lending ? loan.borrower : loan.lender;
+        const lending = same(loan.lender, me);
+        const otherDoc = lending ? loan.borrower : loan.lender;
+        const outside = !otherDoc;
+        const mineToChange = same(loan.owner, me);
         const left = this.left(loan);
+        const names = new Map<string, string>();
+        if (loan.lender?._id) names.set(String(loan.lender._id), String(loan.lender.name ?? ''));
+        if (loan.borrower?._id) names.set(String(loan.borrower._id), String(loan.borrower.name ?? ''));
         return {
             _id: loan._id,
             role: lending ? 'lender' : 'borrower',
-            other: { _id: other?._id ?? other, name: String(other?.name ?? '') },
+            /** I added it: I can change the total, note and date, and delete it */
+            mine: mineToChange,
+            /** Someone outside the app: only I see it */
+            outside,
+            other: { _id: outside ? null : (otherDoc?._id ?? otherDoc), name: outside ? String(loan.otherName ?? '') : String(otherDoc?.name ?? '') },
             status: loan.status,
             amountCents: loan.amountCents,
             amount: dollars(loan.amountCents),
@@ -181,18 +275,24 @@ export class LoanService {
             createdAt: loan.createdAt,
             respondedAt: loan.respondedAt ?? null,
             closedAt: loan.closedAt ?? null,
-            ...(lending && loan.clientId ? { clientId: loan.clientId } : {}),
+            ...(mineToChange && loan.clientId ? { clientId: loan.clientId } : {}),
             paybacks: (loan.paybacks ?? [])
-                .map((p: any) => ({
-                    _id: p._id,
-                    amountCents: p.amountCents,
-                    amount: dollars(p.amountCents),
-                    date: p.date,
-                    status: p.status,
-                    note: p.note ?? null,
-                    byMe: me.equals(p.addedBy),
-                    respondedAt: p.respondedAt ?? null,
-                }))
+                .map((p: any) => {
+                    const byMe = same(p.addedBy, me);
+                    return {
+                        _id: p._id,
+                        amountCents: p.amountCents,
+                        amount: dollars(p.amountCents),
+                        date: p.date,
+                        status: PAYBACK_STATUS.accepted,
+                        note: p.note ?? null,
+                        byMe,
+                        byName: byMe ? '' : names.get(String(p.addedBy)) || String(loan.otherName ?? '') || '',
+                        /** I can change or delete it: I added it, or I added the loan */
+                        canChange: byMe || mineToChange,
+                        respondedAt: p.respondedAt ?? null,
+                    };
+                })
                 .sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime()),
         };
     }
@@ -205,94 +305,100 @@ export class LoanService {
 
     /* ------------------------------ reading ------------------------------ */
 
-    /** My loans in this house: what I lent and what I borrowed (paid back ones for 30 days) */
+    /** My loans: what I lent and what I borrowed (paid back ones for 30 days), house or not */
     async list(user: IUser) {
-        if (!user.house) return { lent: [], borrowed: [] };
         const me = oid(user._id);
-        const house = oid(user.house);
         const since = new Date(Date.now() - CLOSED_SHOWN_DAYS * 86_400_000);
         const shown = {
             $or: [
-                { status: { $in: [LOAN_STATUS.waiting, LOAN_STATUS.declined, LOAN_STATUS.active] } },
+                { status: { $in: OPEN } },
                 { status: { $in: [LOAN_STATUS.repaid, LOAN_STATUS.forgiven] }, closedAt: { $gte: since } },
             ],
         };
-        const [lent, borrowed] = await Promise.all([
-            this.loanModel.find({ house, lender: me, ...shown }).sort({ createdAt: -1 }).populate('lender', 'name').populate('borrower', 'name').lean(),
-            // A loan the borrower said isn't right is the lender's to fix: it's off the borrower's list
-            this.loanModel
-                .find({ house, borrower: me, status: { $ne: LOAN_STATUS.declined }, ...shown })
-                .sort({ createdAt: -1 })
-                .populate('lender', 'name')
-                .populate('borrower', 'name')
-                .lean(),
-        ]);
+        const find = (who: 'lender' | 'borrower') =>
+            this.loanModel.find({ [who]: me, ...shown }).sort({ createdAt: -1 }).populate('lender', 'name').populate('borrower', 'name').lean();
+        const [lent, borrowed] = await Promise.all([find('lender'), find('borrower')]);
         return { lent: lent.map((l) => this.shape(l, me)), borrowed: borrowed.map((l) => this.shape(l, me)) };
     }
 
-    /* ------------------------------ the lender ------------------------------ */
+    /* ------------------------------ the loan ------------------------------ */
 
-    /** "I lent Cara $1,000": sent to Cara to confirm */
+    /** "I lent Cara $1,000" / "I borrowed $50 from Mum": counts straight away */
     async add(body: AddLoanDto, user: IUser) {
-        const lender = oid(user._id);
-        if (!user.house) throw new Error('Join a house to lend money to a housemate.');
+        const me = oid(user._id);
         if (body.clientId) {
-            const repeat = await this.loanModel.findOne({ lender, clientId: body.clientId }).select('_id').lean();
-            if (repeat) return this.one(repeat._id, lender);
+            const repeat = await this.loanModel.findOne({ owner: me, clientId: body.clientId }).select('_id').lean();
+            if (repeat) return this.one(repeat._id, me);
         }
-        const borrower = oid(body.borrower);
-        if (lender.equals(borrower)) throw new Error("You can't lend money to yourself.");
-        if (!(await this.bothInHouse(user.house, lender, borrower))) {
-            throw new Error("That person isn't in the house any more. Refresh and try again.");
+        const lent = (body.direction ?? 'lent') === 'lent';
+        const personId = body.person ?? body.borrower;
+        let other: Types.ObjectId | null = null;
+        let otherName: string | null = null;
+        if (personId) {
+            other = oid(personId);
+            if (me.equals(other)) throw new Error(lent ? "You can't lend money to yourself." : "You can't borrow money from yourself.");
+            if (!user.house) throw new Error("You're not in a house, so type their name instead.");
+            const together = await this.houseModel.findOne({ _id: oid(user.house), members: { $all: [me, other] } }).select('_id').lean();
+            if (!together) throw new Error("That person isn't in your house any more. Refresh, or type their name instead.");
+        } else {
+            otherName = this.cleanName(body.name);
         }
         const amountCents = toCents(body.amount);
         if (amountCents <= 0) throw new Error('Invalid request');
         this.checkDueDate(body.dueDate);
         this.checkSends(user);
-        const unconfirmed = await this.loanModel.countDocuments({ lender, borrower, status: { $in: [LOAN_STATUS.waiting, LOAN_STATUS.declined] } });
-        if (unconfirmed >= MAX_UNCONFIRMED_PER_PAIR) {
-            const name = await this.nameOf(borrower);
-            throw new Error(`${name} already has ${MAX_UNCONFIRMED_PER_PAIR} loans from you that aren't confirmed. Wait for them to answer, or cancel one.`);
+        if (other) {
+            const open = await this.loanModel.countDocuments({ status: { $in: OPEN }, $or: [{ lender: me, borrower: other }, { lender: other, borrower: me }] });
+            if (open >= MAX_OPEN_PER_PAIR) {
+                const name = await this.nameOf(other);
+                throw new Error(`You and ${name} already have ${MAX_OPEN_PER_PAIR} loans open. Finish or delete one first.`);
+            }
+        } else {
+            const open = await this.loanModel.countDocuments({ owner: me, otherName: { $ne: null }, status: { $in: OPEN } });
+            if (open >= MAX_OPEN_OUTSIDE) throw new Error(`You have ${MAX_OPEN_OUTSIDE} loans open with people outside the app. Finish or delete one first.`);
         }
 
         let doc;
         try {
             doc = await this.loanModel.create({
-                house: oid(user.house),
-                lender,
-                borrower,
+                owner: me,
+                lender: lent ? me : other,
+                borrower: lent ? other : me,
+                otherName,
                 amountCents,
                 note: body.notes?.trim() || null,
                 dueDate: body.dueDate ?? null,
-                status: LOAN_STATUS.waiting,
+                status: LOAN_STATUS.active,
                 ...(body.clientId ? { clientId: body.clientId } : {}),
             });
         } catch (err: any) {
             // The same add arrived twice at the same moment: the other one made it
             if (err?.code === 11000 && body.clientId) {
-                const other = await this.loanModel.findOne({ lender, clientId: body.clientId }).select('_id').lean();
-                if (other) return this.one(other._id, lender);
+                const first = await this.loanModel.findOne({ owner: me, clientId: body.clientId }).select('_id').lean();
+                if (first) return this.one(first._id, me);
             }
             throw err;
         }
         this.countSend(user);
-        this.notify.loanAdded(user, borrower, amountCents);
-        return this.one(doc._id, lender);
+        if (other) this.notify.loanAdded(user, other, amountCents, lent, body.notes?.trim() || null);
+        return this.one(doc._id, me);
     }
 
-    /** The lender changes a loan Cara hasn't confirmed (or said isn't right): it goes to Cara again */
+    /** The person who added it changes the total, note, date (or the outside person's name) */
     async edit(id: string, body: EditLoanDto, user: IUser) {
         const me = oid(user._id);
-        const loan = await this.mine(id, user, 'lender');
-        if (loan.status !== LOAN_STATUS.waiting && loan.status !== LOAN_STATUS.declined) {
-            throw new Error("This loan is already confirmed, so it can't be changed.");
-        }
+        const loan = await this.owned(id, user);
+        if (loan.status === LOAN_STATUS.forgiven) throw new Error('The rest of this loan was let go, so it can only be deleted.');
         this.checkSends(user);
-        const set: Record<string, unknown> = { status: LOAN_STATUS.waiting, respondedAt: null };
+        const set: Record<string, unknown> = {};
+        let amountCents = loan.amountCents;
         if (body.amount !== undefined && body.amount !== null) {
-            const cents = toCents(body.amount);
-            if (cents <= 0) throw new Error('Invalid request');
-            set.amountCents = cents;
+            amountCents = toCents(body.amount);
+            if (amountCents <= 0) throw new Error('Invalid request');
+            const paid = loan.paidCents || 0;
+            if (amountCents < paid) throw new Error(`${money(paid)} has already been paid back, so the total can't be less than that.`);
+            set.amountCents = amountCents;
+            Object.assign(set, this.closeIfPaid(amountCents, paid, loan.forgivenCents || 0));
         }
         if (body.notes !== undefined) set.note = body.notes?.trim() || null;
         if (body.dueDate !== undefined) {
@@ -300,214 +406,159 @@ export class LoanService {
             set.dueDate = body.dueDate;
             set.remindedAt = null;
         }
+        if (body.name !== undefined) {
+            if (!loan.otherName) throw new Error("The name of someone in the app can't be changed here.");
+            set.otherName = this.cleanName(body.name);
+        }
+        if (!Object.keys(set).length) return this.one(loan._id, me);
         const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, status: { $in: [LOAN_STATUS.waiting, LOAN_STATUS.declined] } },
+            { _id: loan._id, owner: me, paidCents: loan.paidCents || 0 },
             { $set: set },
             { new: true },
         );
         if (!updated) throw new Error('This loan changed. Refresh and try again.');
         this.countSend(user);
-        this.notify.loanChanged(user, loan.borrower, loan.amountCents, updated.amountCents, loan.status === LOAN_STATUS.declined);
-        return this.one(loan._id, me);
-    }
-
-    /** The lender takes back a loan Cara hasn't confirmed (a confirmed one uses "Forget the rest") */
-    async cancel(id: string, user: IUser) {
-        const loan = await this.mine(id, user, 'lender');
-        const gone = await this.loanModel.findOneAndDelete({ _id: loan._id, status: { $in: [LOAN_STATUS.waiting, LOAN_STATUS.declined] } });
-        if (!gone) throw new Error('This loan is confirmed. To let the rest go, choose Forget the rest.');
-        if (gone.status === LOAN_STATUS.waiting) {
-            this.countSend(user);
-            this.notify.loanCancelled(user, loan.borrower, loan.amountCents);
+        const other = this.otherUser(loan, me);
+        if (other) {
+            this.notify.loanChanged(user, other, {
+                beforeCents: loan.amountCents,
+                afterCents: updated.amountCents,
+                leftCents: this.left(updated),
+                noteChanged: body.notes !== undefined && (body.notes?.trim() || null) !== (loan.note ?? null),
+                dateChanged: body.dueDate !== undefined && body.dueDate !== (loan.dueDate ?? null),
+                dueDate: updated.dueDate ?? null,
+            });
         }
-    }
-
-    /** "Cara paid me back $200": counts at once */
-    async recordPayback(id: string, body: PaybackDto, user: IUser) {
-        const me = oid(user._id);
-        const loan = await this.mine(id, user, 'lender');
-        if (loan.status !== LOAN_STATUS.active) throw new Error(this.notActive(loan.status));
-        const cents = toCents(body.amount);
-        const left = this.left(loan);
-        if (cents <= 0) throw new Error('Invalid request');
-        if (cents > left) throw new Error(`That's more than what's left (${money(left)}).`);
-        const full = cents === left;
-        const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, status: LOAN_STATUS.active, paidCents: loan.paidCents || 0 },
-            {
-                $push: { paybacks: { amountCents: cents, date: new Date(), status: PAYBACK_STATUS.accepted, note: body.notes?.trim() || null, addedBy: me, respondedAt: new Date() } },
-                $inc: { paidCents: cents },
-                ...(full ? { $set: { status: LOAN_STATUS.repaid, closedAt: new Date() } } : {}),
-            },
-            { new: true },
-        );
-        if (!updated) throw new Error('This loan changed. Refresh and try again.');
-        if (full) await this.closeWaitingPaybacks(loan._id);
-        this.notify.loanPaybackRecorded(user, loan.borrower, cents, left - cents);
         return this.one(loan._id, me);
     }
 
-    /** The lender accepts a payback Cara says they made */
-    async acceptPayback(id: string, paybackId: string, user: IUser) {
+    /** The person who added it deletes it (any time) */
+    async remove(id: string, user: IUser) {
         const me = oid(user._id);
-        const loan = await this.mine(id, user, 'lender');
-        const pb = (loan.paybacks ?? []).find((p) => String(p._id) === paybackId && p.status === PAYBACK_STATUS.waiting);
-        if (!pb || loan.status !== LOAN_STATUS.active) throw new Error('This payback is no longer waiting for you. Refresh and try again.');
-        const left = this.left(loan);
-        if (pb.amountCents > left) {
-            const name = await this.nameOf(loan.borrower);
-            throw new Error(`Only ${money(left)} is left on this loan. Reject this one and ask ${name} to send the right amount.`);
-        }
-        const full = pb.amountCents === left;
-        const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, status: LOAN_STATUS.active, paidCents: loan.paidCents || 0, paybacks: { $elemMatch: { _id: pb._id, status: PAYBACK_STATUS.waiting } } },
-            {
-                $set: {
-                    'paybacks.$.status': PAYBACK_STATUS.accepted,
-                    'paybacks.$.respondedAt': new Date(),
-                    ...(full ? { status: LOAN_STATUS.repaid, closedAt: new Date() } : {}),
-                },
-                $inc: { paidCents: pb.amountCents },
-            },
-            { new: true },
-        );
-        if (!updated) throw new Error('This payback is no longer waiting for you. Refresh and try again.');
-        this.notify.loanPaybackAccepted(user, loan.borrower, pb.amountCents, left - pb.amountCents);
-        return this.one(loan._id, me);
-    }
-
-    /** The lender didn't get that payback: it doesn't count; Cara can send another */
-    async rejectPayback(id: string, paybackId: string, user: IUser) {
-        const me = oid(user._id);
-        const loan = await this.mine(id, user, 'lender');
-        const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, paybacks: { $elemMatch: { _id: oid(paybackId), status: PAYBACK_STATUS.waiting } } },
-            { $set: { 'paybacks.$.status': PAYBACK_STATUS.rejected, 'paybacks.$.respondedAt': new Date() } },
-            { new: true },
-        );
-        if (!updated) throw new Error('This payback is no longer waiting for you. Refresh and try again.');
-        const pb = updated.paybacks.find((p) => String(p._id) === paybackId);
-        this.notify.loanPaybackRejected(user, loan.borrower, pb?.amountCents ?? 0);
-        return this.one(loan._id, me);
-    }
-
-    /** The lender takes away a payback that counted (entered by mistake): that amount is owed again */
-    async removePayback(id: string, paybackId: string, user: IUser) {
-        const me = oid(user._id);
-        const loan = await this.mine(id, user, 'lender');
-        const pb = (loan.paybacks ?? []).find((p) => String(p._id) === paybackId && p.status === PAYBACK_STATUS.accepted);
-        if (!pb) throw new Error('Payback not found');
-        if (loan.status !== LOAN_STATUS.active && loan.status !== LOAN_STATUS.repaid) {
-            throw new Error("The rest of this loan was let go, so its paybacks can't be changed.");
-        }
-        if (!(await this.bothInHouse(user.house, me, oid(loan.borrower)))) {
-            throw new Error(`${await this.nameOf(loan.borrower)} isn't in the house any more.`);
-        }
-        const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, status: { $in: [LOAN_STATUS.active, LOAN_STATUS.repaid] }, paidCents: loan.paidCents || 0, 'paybacks._id': pb._id },
-            { $pull: { paybacks: { _id: pb._id } }, $inc: { paidCents: -pb.amountCents }, $set: { status: LOAN_STATUS.active, closedAt: null } },
-            { new: true },
-        );
-        if (!updated) throw new Error('This loan changed. Refresh and try again.');
-        this.notify.loanPaybackRemoved(user, loan.borrower, pb.amountCents);
-        return this.one(loan._id, me);
-    }
-
-    /** "Forget the rest": the lender lets what's left go, and the loan is done */
-    async forgive(id: string, user: IUser) {
-        const me = oid(user._id);
-        const loan = await this.mine(id, user, 'lender');
-        if (loan.status !== LOAN_STATUS.active) throw new Error(this.notActive(loan.status));
-        const left = this.left(loan);
-        const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, status: LOAN_STATUS.active, paidCents: loan.paidCents || 0 },
-            { $set: { status: LOAN_STATUS.forgiven, forgivenCents: left, closedAt: new Date() } },
-            { new: true },
-        );
-        if (!updated) throw new Error('This loan changed. Refresh and try again.');
-        await this.closeWaitingPaybacks(loan._id);
-        this.notify.loanForgiven(user, loan.borrower, left);
-        return this.one(loan._id, me);
-    }
-
-    /* ------------------------------ the borrower ------------------------------ */
-
-    /** Cara says the loan is right: now it's a loan */
-    async confirm(id: string, user: IUser) {
-        const me = oid(user._id);
-        const loan = await this.mine(id, user, 'borrower');
-        if (!(await this.bothInHouse(user.house, oid(loan.lender), me))) {
-            throw new Error(`${await this.nameOf(loan.lender)} isn't in the house any more.`);
-        }
-        const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, status: LOAN_STATUS.waiting },
-            { $set: { status: LOAN_STATUS.active, respondedAt: new Date() } },
-            { new: true },
-        );
-        if (!updated) throw new Error('This loan is no longer waiting for you. Refresh and try again.');
-        this.notify.loanConfirmed(user, loan.lender, loan.amountCents);
-        return this.one(loan._id, me);
-    }
-
-    /** Cara says it isn't right: the lender can change it and send it again, or cancel it */
-    async decline(id: string, user: IUser) {
-        const loan = await this.mine(id, user, 'borrower');
-        const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, status: LOAN_STATUS.waiting },
-            { $set: { status: LOAN_STATUS.declined, respondedAt: new Date() } },
-            { new: true },
-        );
-        if (!updated) throw new Error('This loan is no longer waiting for you. Refresh and try again.');
-        this.notify.loanDeclined(user, loan.lender, loan.amountCents);
-    }
-
-    /** "I paid back $200": the lender accepts it before it counts. One waiting at a time. */
-    async askPayback(id: string, body: PaybackDto, user: IUser) {
-        const me = oid(user._id);
-        const loan = await this.mine(id, user, 'borrower');
-        if (loan.status !== LOAN_STATUS.active) throw new Error(this.notActive(loan.status));
-        const lenderName = await this.nameOf(loan.lender);
-        const waiting = (loan.paybacks ?? []).find((p) => p.status === PAYBACK_STATUS.waiting);
-        if (waiting) throw new Error(`${lenderName} hasn't answered your ${money(waiting.amountCents)} payback yet. Cancel that one to send a different amount.`);
-        const cents = toCents(body.amount);
-        const left = this.left(loan);
-        if (cents <= 0) throw new Error('Invalid request');
-        if (cents > left) throw new Error(`That's more than you owe ${lenderName} on this loan (${money(left)}).`);
-        this.checkSends(user);
-        const updated = await this.loanModel.findOneAndUpdate(
-            // a second tap at the same moment finds one already waiting
-            { _id: loan._id, status: LOAN_STATUS.active, paybacks: { $not: { $elemMatch: { status: PAYBACK_STATUS.waiting } } } },
-            { $push: { paybacks: { amountCents: cents, date: new Date(), status: PAYBACK_STATUS.waiting, note: body.notes?.trim() || null, addedBy: me } } },
-            { new: true },
-        );
-        if (!updated) throw new Error(`You already sent ${lenderName} a payback. Refresh and try again.`);
+        const loan = await this.owned(id, user);
+        const gone = await this.loanModel.findOneAndDelete({ _id: loan._id, owner: me });
+        if (!gone) throw new Error('Loan not found');
         this.countSend(user);
-        this.notify.loanPaybackSent(user, loan.lender, cents);
-        return this.one(loan._id, me);
+        const other = this.otherUser(loan, me);
+        if (other) this.notify.loanDeleted(user, other, loan.amountCents, same(loan.lender, me));
     }
 
-    /** Cara takes back a payback that hasn't counted (waiting, or turned down) */
-    async cancelPayback(id: string, paybackId: string, user: IUser) {
+    /** "Tell Cara it's wrong": the other person sends the one who added it a message. Nothing changes. */
+    async wrong(id: string, body: WrongDto, user: IUser) {
         const me = oid(user._id);
-        const loan = await this.mine(id, user, 'borrower');
-        const pb = (loan.paybacks ?? []).find((p) => String(p._id) === paybackId && me.equals(p.addedBy));
-        if (!pb || pb.status === PAYBACK_STATUS.accepted) throw new Error("This payback already counted, so it can't be taken back.");
+        const loan = await this.mine(id, user);
+        if (same(loan.owner, me)) throw new Error('You added this loan: change it instead.');
+        this.checkSends(user);
+        this.countSend(user);
+        this.notify.loanWrong(user, oid(loan.owner), loan.amountCents, body.message?.trim() || null);
+        return { sent: true };
+    }
+
+    /* ------------------------------ payments ------------------------------ */
+
+    /** A payment, by either person: counts at once, never more than what's left */
+    async addPayment(id: string, body: PaybackDto, user: IUser) {
+        const me = oid(user._id);
+        const loan = await this.mine(id, user);
+        if (loan.status !== LOAN_STATUS.active) throw new Error(this.closedWhy(loan.status));
+        if ((loan.paybacks ?? []).length >= MAX_PAYMENTS) throw new Error('This loan has a lot of payments. Change one instead of adding more.');
+        const cents = toCents(body.amount);
+        const left = this.left(loan);
+        if (cents <= 0) throw new Error('Invalid request');
+        if (cents > left) throw new Error(`That's more than the ${money(left)} left.`);
+        const date = this.paymentDate(body.date);
+        this.checkSends(user);
+        const paid = (loan.paidCents || 0) + cents;
         const updated = await this.loanModel.findOneAndUpdate(
-            { _id: loan._id, paybacks: { $elemMatch: { _id: pb._id, status: { $ne: PAYBACK_STATUS.accepted } } } },
-            { $pull: { paybacks: { _id: pb._id } } },
+            { _id: loan._id, status: LOAN_STATUS.active, paidCents: loan.paidCents || 0 },
+            {
+                $push: { paybacks: { amountCents: cents, date, status: PAYBACK_STATUS.accepted, note: body.notes?.trim() || null, addedBy: me, respondedAt: new Date() } },
+                $set: { paidCents: paid, ...this.closeIfPaid(loan.amountCents, paid, loan.forgivenCents || 0) },
+            },
             { new: true },
         );
-        if (!updated) throw new Error("This payback already counted, so it can't be taken back.");
-        if (pb.status === PAYBACK_STATUS.waiting) {
-            this.countSend(user);
-            this.notify.loanPaybackCancelled(user, loan.lender, pb.amountCents);
-        }
+        if (!updated) throw new Error('This loan changed. Refresh and try again.');
+        this.countSend(user);
+        const other = this.otherUser(loan, me);
+        if (other) this.notify.loanPaymentAdded(user, other, cents, this.left(updated), loan.amountCents, same(loan.borrower, me));
         return this.one(loan._id, me);
     }
 
-    private notActive(status: string) {
-        if (status === LOAN_STATUS.waiting) return "This loan hasn't been confirmed yet.";
-        if (status === LOAN_STATUS.declined) return 'This loan was turned down.';
+    /** The payment's own person, or whoever added the loan, can change or delete it */
+    private payment(loan: LoanDoc, paybackId: string, me: Types.ObjectId) {
+        const pb = (loan.paybacks ?? []).find((p) => String(p._id) === String(paybackId));
+        if (!pb) throw new Error('Payment not found');
+        if (!same(pb.addedBy, me) && !same(loan.owner, me)) throw new Error('Only the person who added this payment can change it.');
+        if (loan.status === LOAN_STATUS.forgiven) throw new Error("The rest of this loan was let go, so its payments can't be changed.");
+        return pb;
+    }
+
+    async editPayment(id: string, paybackId: string, body: EditPaybackDto, user: IUser) {
+        const me = oid(user._id);
+        const loan = await this.mine(id, user);
+        const pb = this.payment(loan, paybackId, me);
+        const set: Record<string, unknown> = {};
+        let cents = pb.amountCents;
+        if (body.amount !== undefined && body.amount !== null) {
+            cents = toCents(body.amount);
+            if (cents <= 0) throw new Error('Invalid request');
+            const room = this.left(loan) + pb.amountCents;
+            if (cents > room) throw new Error(`That's more than the ${money(room)} left.`);
+            set['paybacks.$.amountCents'] = cents;
+        }
+        if (body.notes !== undefined) set['paybacks.$.note'] = body.notes?.trim() || null;
+        if (body.date !== undefined) set['paybacks.$.date'] = this.paymentDate(body.date);
+        if (!Object.keys(set).length) return this.one(loan._id, me);
+        this.checkSends(user);
+        const paid = (loan.paidCents || 0) - pb.amountCents + cents;
+        const updated = await this.loanModel.findOneAndUpdate(
+            { _id: loan._id, paidCents: loan.paidCents || 0, 'paybacks._id': pb._id },
+            { $set: { ...set, paidCents: paid, ...this.closeIfPaid(loan.amountCents, paid, loan.forgivenCents || 0) } },
+            { new: true },
+        );
+        if (!updated) throw new Error('This loan changed. Refresh and try again.');
+        this.countSend(user);
+        const other = this.otherUser(loan, me);
+        if (other) this.notify.loanPaymentChanged(user, other, pb.amountCents, cents, this.left(updated), loan.amountCents, same(pb.addedBy, me));
+        return this.one(loan._id, me);
+    }
+
+    async deletePayment(id: string, paybackId: string, user: IUser) {
+        const me = oid(user._id);
+        const loan = await this.mine(id, user);
+        const pb = this.payment(loan, paybackId, me);
+        const paid = Math.max(0, (loan.paidCents || 0) - pb.amountCents);
+        const updated = await this.loanModel.findOneAndUpdate(
+            { _id: loan._id, paidCents: loan.paidCents || 0, 'paybacks._id': pb._id },
+            { $pull: { paybacks: { _id: pb._id } }, $set: { paidCents: paid, ...this.closeIfPaid(loan.amountCents, paid, loan.forgivenCents || 0) } },
+            { new: true },
+        );
+        if (!updated) throw new Error('This loan changed. Refresh and try again.');
+        this.countSend(user);
+        const other = this.otherUser(loan, me);
+        if (other) this.notify.loanPaymentDeleted(user, other, pb.amountCents, this.left(updated), loan.amountCents, same(pb.addedBy, me));
+        return this.one(loan._id, me);
+    }
+
+    /* ------------------------------ app versions from before ------------------------------ */
+
+    /** "Forget the rest" (older app versions): the person who added it lowers the total to what's been paid */
+    async forgive(id: string, user: IUser) {
+        const loan = await this.owned(id, user);
+        if (loan.status !== LOAN_STATUS.active) throw new Error(this.closedWhy(loan.status));
+        // nothing paid yet: the loan just goes
+        if (!(loan.paidCents || 0)) {
+            await this.remove(id, user);
+            return null;
+        }
+        return this.edit(id, { amount: dollars(loan.paidCents) } as EditLoanDto, user);
+    }
+
+    noLongerNeeded(): never {
+        throw new Error('Loans count straight away now, so there is nothing to confirm. Update the app to the latest version.');
+    }
+
+    private closedWhy(status: string) {
         if (status === LOAN_STATUS.repaid) return 'This loan is already paid back.';
         if (status === LOAN_STATUS.forgiven) return 'The rest of this loan was let go.';
         return 'Invalid request';

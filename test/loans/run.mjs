@@ -1,10 +1,12 @@
-// Loans tests: lending a housemate money, confirming, paying back, letting the rest go, leaving the house.
+// Loans tests: a loan counts as soon as it's added; only the person who added it changes or deletes it;
+// payments by either person; loans with someone outside the app; no house needed; leaving the house and
+// deleting an account keep loans for the other person; app versions from before still work.
 //   TEST_LOGIN=true NODE_ENV=stg PORT=3005 DATABASE_NAME=ozsave-test node dist/main.js   (server under test)
 //   TEST_API=http://localhost:3005/api node test/loans/run.mjs                         run everything
-//   node test/loans/run.mjs remove                                                     remove the fake house
-// Uses its own fake house of four (loan.a…d@example.com, "Loans Test House"), rebuilt at the start.
-// The big rule checked throughout: a loan never changes "who pays who", costs or goals, and only its two
-// people can see or touch it. Never run against production: it refuses any database but ozsave-test.
+//   node test/loans/run.mjs remove                                                     remove the fake people
+// Uses its own fake house of four (loan.a…d@example.com, "Loans Test House") and E with no house, rebuilt at
+// the start. The big rule checked throughout: a loan never changes "who owes whom", costs or goals, and only
+// its people can see or touch it. Never run against production: it refuses any database but ozsave-test.
 import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
@@ -14,8 +16,9 @@ import { makeTestLogin } from '../_login.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
 const require = createRequire(path.join(ROOT, 'package.json'));
-const { MongoClient } = require('mongodb');
-const API = process.env.TEST_API ?? 'http://localhost:3001/api';
+const { MongoClient, ObjectId } = require('mongodb');
+const API = process.env.TEST_API ?? 'http://localhost:3005/api';
+if (!/^http:\/\/(localhost|127\.0\.0\.1)/.test(API)) throw new Error('Only ever run this against a local test server');
 function readEnv(file) {
     const out = {};
     for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
@@ -31,19 +34,20 @@ await client.connect();
 const db = client.db('ozsave-test');
 if (db.databaseName !== 'ozsave-test') throw new Error('Refusing to run outside ozsave-test');
 const testLogin = makeTestLogin(env, db.collection('users'));
-const NAMES = ['A', 'B', 'C', 'D'];
+const NAMES = ['A', 'B', 'C', 'D', 'E'];
+const IN_HOUSE = ['A', 'B', 'C', 'D'];
 const EMAIL = (n) => `loan.${n.toLowerCase()}@example.com`;
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = new Date().toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' });
+const daysAgo = (n) => new Date(Date.parse(`${TODAY}T12:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
 
 /* ------------------------------ setup ------------------------------ */
 async function removeAll() {
-    const users = await db.collection('users').find({ email: { $in: NAMES.map(EMAIL) } }).toArray();
+    const users = await db.collection('users').find({ $or: [{ email: { $in: NAMES.map(EMAIL) } }, { name: { $in: NAMES.map((n) => `${n} Loan`) }, deletedAt: { $ne: null } }] }).toArray();
     const ids = users.map((u) => u._id);
     const houses = await db.collection('houses').find({ name: 'Loans Test House' }).toArray();
     const hids = houses.map((h) => h._id);
-    for (const c of ['costs', 'settlements', 'balances', 'billings', 'loans']) {
-        await db.collection(c).deleteMany({ $or: [{ house: { $in: hids } }, { lender: { $in: ids } }, { borrower: { $in: ids } }] });
-    }
+    for (const c of ['costs', 'settlements', 'balances', 'billings']) await db.collection(c).deleteMany({ house: { $in: hids } });
+    await db.collection('loans').deleteMany({ $or: [{ owner: { $in: ids } }, { lender: { $in: ids } }, { borrower: { $in: ids } }] });
     await db.collection('goals').deleteMany({ user: { $in: ids } });
     await db.collection('notifications').deleteMany({ user: { $in: ids } }).catch(() => {});
     await db.collection('houses').deleteMany({ _id: { $in: hids } });
@@ -54,19 +58,18 @@ if (process.argv[2] === 'remove') { await removeAll(); await client.close(); con
 await removeAll();
 const template = await db.collection('users').findOne({ email: 'ava.tester@example.com' });
 if (!template) throw new Error('Run test/seed-test-accounts.mjs first (needs ava.tester@example.com)');
-const { ObjectId } = require('mongodb');
 const houseId = new ObjectId();
 const P = {};
 for (const n of NAMES) {
     const { _id, email, name, house, houseInvitations, pushTokens, role, ...rest } = template;
     const r = await db.collection('users').insertOne({
-        ...rest, name: `${n} Loan`, email: EMAIL(n), house: houseId, role: n === 'A' ? 'admin' : 'user',
+        ...rest, name: `${n} Loan`, email: EMAIL(n), house: n === 'E' ? null : houseId, role: n === 'A' ? 'admin' : 'user',
         houseInvitations: [], pushTokens: [], imageUrl: null, notificationsEnabled: false, createdAt: new Date(), updatedAt: new Date(),
     });
     P[n] = { _id: r.insertedId, token: (await testLogin(EMAIL(n))).data.accessToken };
 }
 await db.collection('houses').insertOne({
-    _id: houseId, name: 'Loans Test House', admin: P.A._id, members: NAMES.map((n) => P[n]._id),
+    _id: houseId, name: 'Loans Test House', admin: P.A._id, members: IN_HOUSE.map((n) => P[n]._id),
     memberInvitations: [], code: 'LOA' + Math.random().toString(36).slice(2, 8).toUpperCase(), createdAt: new Date(), updatedAt: new Date(),
 });
 const id = (n) => String(P[n]._id);
@@ -81,8 +84,9 @@ let pass = 0, fail = 0;
 const failures = [];
 const check = (what, ok, detail = '') => {
     ok ? pass++ : (fail++, failures.push(what));
-    console.log(`${ok ? 'OK  ' : 'FAIL'} ${what}${detail ? '  · ' + detail : ''}`);
+    console.log(`${ok ? 'OK  ' : 'FAIL'} ${what}${detail ? '  · ' + String(detail).slice(0, 200) : ''}`);
 };
+const refused = (r) => !r.ok && r.status >= 400 && r.status < 500;
 
 const balances = async () =>
     (await db.collection('balances').find({ house: houseId }).toArray())
@@ -92,8 +96,8 @@ const balances = async () =>
 const costCount = () => db.collection('costs').countDocuments({ house: houseId });
 const goalsOf = async (who) => JSON.stringify((await call(who, 'GET', '/goals')).data);
 const loansOf = async (who) => (await call(who, 'GET', '/loans')).data;
-const lent = async (who) => (await loansOf(who)).lent;
-const borrowed = async (who) => (await loansOf(who)).borrowed;
+const all = async (who) => { const l = await loansOf(who); return [...(l?.lent ?? []), ...(l?.borrowed ?? [])]; };
+const find = async (who, lid) => (await all(who)).find((l) => l._id === lid);
 
 /* ------------------------------ before: A owes B $600 ------------------------------ */
 const cost = await call('B', 'POST', '/cost/add', { categorized: false, costs: [{ name: 'Rent share', amount: 1200, category: 'groceries', date: TODAY, paidBy: id('B'), sharedBy: [id('A'), id('B')] }] });
@@ -107,109 +111,167 @@ const GOALS_C0 = await goalsOf('C');
 
 async function untouched(label) {
     const [bal, costs, goals] = [await balances(), await costCount(), await goalsOf('C')];
-    check(`${label}: who pays who, costs and C's goals unchanged`, bal === BAL0 && costs === COSTS0 && goals === GOALS_C0, bal);
+    check(`${label}: who owes whom, costs and C's goals unchanged`, bal === BAL0 && costs === COSTS0 && goals === GOALS_C0, bal);
 }
 
-/* ------------------------------ lending ------------------------------ */
-const add = await call('A', 'POST', '/loans/add', { borrower: id('C'), amount: 1000, notes: 'For rent', dueDate: TODAY, clientId: 'c_loan_test_1' });
-check('A lends C $1,000: waiting for C', add.ok && add.data?.status === 'waiting' && add.data?.role === 'lender' && add.data?.leftCents === 100000, add.message);
+/* ------------------------------ adding: counts straight away ------------------------------ */
+const add = await call('A', 'POST', '/loans/add', { direction: 'lent', person: id('C'), amount: 1000, notes: 'For rent', dueDate: TODAY, clientId: 'c_loan_test_1' });
 const L = add.data?._id;
-const again = await call('A', 'POST', '/loans/add', { borrower: id('C'), amount: 1000, clientId: 'c_loan_test_1' });
-check('the same add sent again: the same loan, not two', again.ok && again.data?._id === L && (await db.collection('loans').countDocuments({ house: houseId })) === 1);
+check('A lent C $1,000: counts straight away (active), A added it', add.ok && add.data?.status === 'active' && add.data?.role === 'lender' && add.data?.mine === true && add.data?.outside === false && add.data?.leftCents === 100000, add.message);
+const again = await call('A', 'POST', '/loans/add', { person: id('C'), amount: 1000, clientId: 'c_loan_test_1' });
+check('the same add sent again: the same loan, not two', again.ok && again.data?._id === L && (await db.collection('loans').countDocuments({ owner: P.A._id })) === 1);
+const cSees = await find('C', L);
+check('C sees it straight away, as the borrower, not theirs to change', cSees?.status === 'active' && cSees?.role === 'borrower' && cSees?.mine === false && cSees?.other?._id === id('A') && cSees?.other?.name === 'A Loan');
 await untouched('after lending');
 
-check('lending to yourself is refused', !(await call('A', 'POST', '/loans/add', { borrower: id('A'), amount: 5 })).ok);
-check('lending to someone outside the house is refused', !(await call('A', 'POST', '/loans/add', { borrower: String(template._id), amount: 5 })).ok);
-check('a pay back by date in the past is refused', !(await call('A', 'POST', '/loans/add', { borrower: id('C'), amount: 5, dueDate: '2020-01-01' })).ok);
+const oldApp = await call('B', 'POST', '/loans/add', { borrower: id('D'), amount: 25 });
+check('an app version from before ("borrower") still adds a loan: B lent D $25', oldApp.ok && oldApp.data?.role === 'lender' && oldApp.data?.other?._id === id('D') && oldApp.data?.status === 'active', oldApp.message);
+const brw = await call('D', 'POST', '/loans/add', { direction: 'borrowed', person: id('B'), amount: 40, notes: 'Taxi' });
+check('"I borrowed $40 from B" (D): D is the borrower and the one who added it', brw.ok && brw.data?.role === 'borrower' && brw.data?.mine === true && brw.data?.other?._id === id('B'), brw.message);
+const bSeesBrw = await find('B', brw.data?._id);
+check('B sees it as money they lent, not theirs to change', bSeesBrw?.role === 'lender' && bSeesBrw?.mine === false);
+
+check('lending to yourself is refused', refused(await call('A', 'POST', '/loans/add', { person: id('A'), amount: 5 })));
+check('a person outside your house is refused (type their name instead)', refused(await call('A', 'POST', '/loans/add', { person: id('E'), amount: 5 })));
+check('a pay back by date in the past is refused', refused(await call('A', 'POST', '/loans/add', { person: id('C'), amount: 5, dueDate: '2020-01-01' })));
+check('no person and no name is refused', refused(await call('A', 'POST', '/loans/add', { amount: 5 })));
+check('a blank name is refused', refused(await call('A', 'POST', '/loans/add', { name: '    ', amount: 5 })));
+check('a 61-letter name is refused', refused(await call('A', 'POST', '/loans/add', { name: 'x'.repeat(61), amount: 5 })));
+check('an odd direction is refused', refused(await call('A', 'POST', '/loans/add', { direction: 'gift', name: 'Mum', amount: 5 })));
 
 /* ------------------------------ privacy ------------------------------ */
-const dLoans = await loansOf('D');
-check('D (not on the loan) sees no loans', dLoans.lent.length === 0 && dLoans.borrowed.length === 0);
-check('B (not on the loan) sees no loans', (await lent('B')).length === 0 && (await borrowed('B')).length === 0);
-check('D cannot confirm it', !(await call('D', 'PUT', `/loans/${L}/confirm`)).ok);
-check('D cannot cancel it', !(await call('D', 'DELETE', `/loans/${L}`)).ok);
-check('the lender cannot confirm their own loan', !(await call('A', 'PUT', `/loans/${L}/confirm`)).ok);
+check('D (not on the loan) does not see it', !(await find('D', L)));
+check('E (another person, no house) does not see it', !(await find('E', L)));
+for (const [m, p, b, what] of [
+    ['PUT', `/loans/${L}`, { amount: 5 }, 'change it'], ['DELETE', `/loans/${L}`, null, 'delete it'],
+    ['POST', `/loans/${L}/payments`, { amount: 5 }, 'add a payment'], ['POST', `/loans/${L}/wrong`, {}, 'send "it\'s wrong"'],
+]) check(`D cannot ${what}`, refused(await call('D', m, p, b)));
 
-/* ------------------------------ confirming ------------------------------ */
-const cSees = (await borrowed('C')).find((l) => l._id === L);
-check('C sees it, waiting, with A as the lender', cSees?.status === 'waiting' && cSees?.role === 'borrower' && cSees?.other?._id === id('A'));
-check('C cannot pay back an unconfirmed loan', !(await call('C', 'POST', `/loans/${L}/paybacks`, { amount: 10 })).ok);
-const dec = await call('C', 'PUT', `/loans/${L}/decline`);
-check("C says it isn't right", dec.ok);
-check('A sees it declined', (await lent('A')).find((l) => l._id === L)?.status === 'declined');
-check("it's off C's list", !(await borrowed('C')).some((l) => l._id === L));
-const edit = await call('A', 'PUT', `/loans/${L}`, { amount: 1000, notes: 'For rent, Dec' });
-check('A changes it: waiting again', edit.ok && edit.data?.status === 'waiting', edit.message);
-const conf = await call('C', 'PUT', `/loans/${L}/confirm`);
-check('C confirms: active', conf.ok && conf.data?.status === 'active', conf.message);
-check('a confirmed loan cannot be changed', !(await call('A', 'PUT', `/loans/${L}`, { amount: 5 })).ok);
-check('a confirmed loan cannot be cancelled', !(await call('A', 'DELETE', `/loans/${L}`)).ok);
-await untouched('after confirming');
+/* ------------------------------ only the person who added it changes it ------------------------------ */
+const cEdit = await call('C', 'PUT', `/loans/${L}`, { amount: 10 });
+check("C (didn't add it) cannot change the total", refused(cEdit) && /A added this loan/.test(cEdit.message ?? ''), cEdit.message);
+check('…nor the note', refused(await call('C', 'PUT', `/loans/${L}`, { notes: 'x' })));
+check('…nor the date', refused(await call('C', 'PUT', `/loans/${L}`, { dueDate: null })));
+check('…nor delete it', refused(await call('C', 'DELETE', `/loans/${L}`)));
+const wrong = await call('C', 'POST', `/loans/${L}/wrong`, { message: 'It was $100' });
+check('C tells A it\'s wrong: sent, and nothing changes', wrong.ok && wrong.data?.sent === true && (await find('A', L))?.amountCents === 100000, wrong.message);
+check('A cannot send "it\'s wrong" on a loan A added', refused(await call('A', 'POST', `/loans/${L}/wrong`, {})));
+const aEdit = await call('A', 'PUT', `/loans/${L}`, { notes: 'For rent, Dec', dueDate: null });
+check('A changes the note and takes the date off', aEdit.ok && aEdit.data?.note === 'For rent, Dec' && aEdit.data?.dueDate === null, aEdit.message);
 
-/* ------------------------------ paying back ------------------------------ */
-const p1 = await call('C', 'POST', `/loans/${L}/paybacks`, { amount: 300 });
-check('C says they paid back $300: waiting', p1.ok && p1.data?.paybacks?.[0]?.status === 'waiting' && p1.data?.leftCents === 100000, p1.message);
-check('only one payback waiting at a time', !(await call('C', 'POST', `/loans/${L}/paybacks`, { amount: 10 })).ok);
-const pb1 = p1.data?.paybacks?.[0]?._id;
-const acc = await call('A', 'PUT', `/loans/${L}/paybacks/${pb1}/accept`);
-check('A accepts: $700 left', acc.ok && acc.data?.leftCents === 70000 && acc.data?.paidCents === 30000, acc.message);
-check('accepting twice does nothing more', !(await call('A', 'PUT', `/loans/${L}/paybacks/${pb1}/accept`)).ok && (await lent('A')).find((l) => l._id === L)?.paidCents === 30000);
-const rec = await call('A', 'POST', `/loans/${L}/received`, { amount: 200 });
-check('A records "C paid me back $200": $500 left at once', rec.ok && rec.data?.leftCents === 50000, rec.message);
-check('more than what is left is refused (lender)', !(await call('A', 'POST', `/loans/${L}/received`, { amount: 600 })).ok);
-check('more than what is left is refused (borrower)', !(await call('C', 'POST', `/loans/${L}/paybacks`, { amount: 600 })).ok);
-const p2 = await call('C', 'POST', `/loans/${L}/paybacks`, { amount: 100 });
-const pb2 = p2.data?.paybacks?.find((p) => p.status === 'waiting')?._id;
-const rej = await call('A', 'PUT', `/loans/${L}/paybacks/${pb2}/reject`);
-check("A didn't get that $100: rejected, still $500 left", rej.ok && rej.data?.leftCents === 50000 && rej.data?.paybacks?.find((p) => p._id === pb2)?.status === 'rejected');
-const can = await call('C', 'DELETE', `/loans/${L}/paybacks/${pb2}`);
-check('C takes back the turned-down payback', can.ok && !can.data?.paybacks?.some((p) => p._id === pb2));
-check('C cannot take back one that counted', !(await call('C', 'DELETE', `/loans/${L}/paybacks/${pb1}`)).ok);
-check('D cannot record a payback', !(await call('D', 'POST', `/loans/${L}/received`, { amount: 1 })).ok);
-check('C cannot record "received" (that is the lender)', !(await call('C', 'POST', `/loans/${L}/received`, { amount: 1 })).ok);
-const recId = rec.data?.paybacks?.find((p) => p.amountCents === 20000)?._id;
-const rem = await call('A', 'DELETE', `/loans/${L}/paybacks/${recId}/counted`);
-check('A removes the $200 entered by mistake: $700 left again', rem.ok && rem.data?.leftCents === 70000, rem.message);
-await untouched('after paybacks');
+/* ------------------------------ payments ------------------------------ */
+const p1 = await call('C', 'POST', `/loans/${L}/payments`, { amount: 300, notes: 'Cash' });
+const P1 = p1.data?.paybacks?.[0]?._id;
+check('C paid back $300: counts at once, $700 left', p1.ok && p1.data?.leftCents === 70000 && p1.data?.paybacks?.[0]?.byMe === true && p1.data?.paybacks?.[0]?.canChange === true, p1.message);
+const aSeesP1 = (await find('A', L))?.paybacks?.find((p) => p._id === P1);
+check('A sees it: added by C, and A can change it (A added the loan)', aSeesP1?.byMe === false && aSeesP1?.byName === 'C Loan' && aSeesP1?.canChange === true && aSeesP1?.status === 'accepted');
+const p2 = await call('A', 'POST', `/loans/${L}/payments`, { amount: 200, date: daysAgo(3) });
+const P2 = p2.data?.paybacks?.find((p) => p.amountCents === 20000)?._id;
+check('A records $200 from 3 days ago: $500 left', p2.ok && p2.data?.leftCents === 50000, p2.message);
+const cSeesP2 = (await find('C', L))?.paybacks?.find((p) => p._id === P2);
+check("C sees A's payment, and can't change it", cSeesP2?.byMe === false && cSeesP2?.byName === 'A Loan' && cSeesP2?.canChange === false);
+check('more than what is left is refused', refused(await call('C', 'POST', `/loans/${L}/payments`, { amount: 600 })));
+check('a payment in the future is refused', refused(await call('C', 'POST', `/loans/${L}/payments`, { amount: 1, date: '2099-01-01' })));
+const e1 = await call('C', 'PUT', `/loans/${L}/payments/${P1}`, { amount: 250 });
+check('C changes their own $300 to $250: $550 left', e1.ok && e1.data?.leftCents === 55000, e1.message);
+check("C cannot change A's payment", refused(await call('C', 'PUT', `/loans/${L}/payments/${P2}`, { amount: 1 })));
+check("C cannot delete A's payment", refused(await call('C', 'DELETE', `/loans/${L}/payments/${P2}`)));
+const e2 = await call('A', 'PUT', `/loans/${L}/payments/${P1}`, { amount: 300 });
+check("A (added the loan) fixes C's payment back to $300: $500 left", e2.ok && e2.data?.leftCents === 50000, e2.message);
+check('a payment changed to more than what is left is refused', refused(await call('A', 'PUT', `/loans/${L}/payments/${P1}`, { amount: 900 })));
+check('a payment that is not on this loan is refused', refused(await call('A', 'PUT', `/loans/${L}/payments/${new ObjectId()}`, { amount: 1 })));
+await untouched('after payments');
 
-/* ------------------------------ leaving with a loan open ------------------------------ */
+/* ------------------------------ the total ------------------------------ */
+const low = await call('A', 'PUT', `/loans/${L}`, { amount: 400 });
+check('the total below what has been paid ($500) is refused', refused(low) && /\$500\.00 has already been paid/.test(low.message ?? ''), low.message);
+const toPaid = await call('A', 'PUT', `/loans/${L}`, { amount: 500 });
+check('the total lowered to what has been paid: paid back, nothing left', toPaid.ok && toPaid.data?.status === 'repaid' && toPaid.data?.leftCents === 0, toPaid.message);
+check('a paid back loan takes no more payments', refused(await call('C', 'POST', `/loans/${L}/payments`, { amount: 1 })));
+check('it still shows, paid back, for C', (await find('C', L))?.status === 'repaid');
+const up = await call('A', 'PUT', `/loans/${L}`, { amount: 1000 });
+check('the total raised again: open again, $500 left', up.ok && up.data?.status === 'active' && up.data?.leftCents === 50000, up.message);
+const full = await call('C', 'POST', `/loans/${L}/payments`, { amount: 500 });
+const P3 = full.data?.paybacks?.find((p) => p.amountCents === 50000)?._id;
+check('C pays the last $500: paid back', full.ok && full.data?.status === 'repaid' && full.data?.leftCents === 0, full.message);
+const undo = await call('C', 'DELETE', `/loans/${L}/payments/${P3}`);
+check('C deletes that $500 payment: open again, $500 left', undo.ok && undo.data?.status === 'active' && undo.data?.leftCents === 50000, undo.message);
+await untouched('after changing the total');
+
+/* ------------------------------ someone outside the app ------------------------------ */
+const mum = await call('A', 'POST', '/loans/add', { name: '  Mum  ', amount: 50, dueDate: TODAY });
+const M = mum.data?._id;
+check('A lent Mum $50 (by name): only A, the name kept', mum.ok && mum.data?.outside === true && mum.data?.other?.name === 'Mum' && mum.data?.other?._id === null && mum.data?.mine === true, mum.message);
+check('nobody else sees it (C, D, E)', !(await find('C', M)) && !(await find('D', M)) && !(await find('E', M)));
+const mp = await call('A', 'POST', `/loans/${M}/payments`, { amount: 20 });
+check('A records Mum paid back $20', mp.ok && mp.data?.leftCents === 3000, mp.message);
+const rn = await call('A', 'PUT', `/loans/${M}`, { name: 'Mum and Dad' });
+check('A changes the name', rn.ok && rn.data?.other?.name === 'Mum and Dad', rn.message);
+check("a housemate's name can't be changed", refused(await call('A', 'PUT', `/loans/${L}`, { name: 'Zed' })));
+const fromDad = await call('A', 'POST', '/loans/add', { direction: 'borrowed', name: 'Dad', amount: 80 });
+check('"I borrowed $80 from Dad": A is the borrower', fromDad.ok && fromDad.data?.role === 'borrower' && fromDad.data?.outside === true && fromDad.data?.other?.name === 'Dad', fromDad.message);
+
+/* ------------------------------ no house ------------------------------ */
+const eAdd = await call('E', 'POST', '/loans/add', { name: 'Sam', amount: 30 });
+check('E (no house) lent Sam $30', eAdd.ok && eAdd.data?.outside === true, eAdd.message);
+const eList = await loansOf('E');
+check("E's list has it", eList?.lent?.length === 1 && eList.borrowed.length === 0);
+check('E (no house) cannot pick a person in the app', refused(await call('E', 'POST', '/loans/add', { person: id('A'), amount: 5 })));
+
+/* ------------------------------ 20 open loans between two people ------------------------------ */
+await db.collection('loans').insertMany(Array.from({ length: 19 }, () => ({ owner: P.B._id, lender: P.B._id, borrower: P.D._id, otherName: null, amountCents: 100, paidCents: 0, forgivenCents: 0, status: 'active', paybacks: [], createdAt: new Date(), updatedAt: new Date() })));
+const cap = await call('D', 'POST', '/loans/add', { direction: 'lent', person: id('B'), amount: 1 });
+check('B and D already have 21 open loans: one more is refused', refused(cap) && /20 loans open/.test(cap.message ?? ''), cap.message);
+check('…but D can still add one with someone outside the app', (await call('D', 'POST', '/loans/add', { name: 'Kim', amount: 1 })).ok);
+await db.collection('loans').deleteMany({ owner: P.B._id, amountCents: 100 });
+
+/* ------------------------------ leaving the house keeps loans ------------------------------ */
 const cCheck = (await call('C', 'GET', '/user/leave-check')).data;
-const cSettle = cCheck?.steps?.find((s) => s.key === 'settle');
-check("C's leave checklist: the loan is on it, not done", cSettle && !cSettle.done && cSettle.items.some((i) => i.includes('You still owe A $700.00 on a loan')), JSON.stringify(cSettle?.items));
-const aCheck = (await call('A', 'GET', '/user/leave-check')).data?.steps?.find((s) => s.key === 'settle');
-check("A's checklist names the loan for A", aCheck?.items?.some((i) => i.includes('C still owes you $700.00 on a loan')), JSON.stringify(aCheck?.items));
-const adminView = (await call('A', 'GET', `/admin/remove-check/${id('C')}`)).data?.steps?.find((s) => s.key === 'settle');
-check('the admin removing C sees there is a loan, not who with or how much', adminView && !adminView.done && adminView.items.some((i) => i === 'C has a loan with someone to sort out first') && !adminView.items.some((i) => i.includes('$700')), JSON.stringify(adminView?.items));
-const rmC = await call('A', 'PUT', `/admin/remove-user/${id('C')}`);
-check('the admin cannot remove C with the loan open', !rmC.ok, rmC.message);
+check("C's leave checklist doesn't mention the open loan", cCheck?.canLeave === true && !JSON.stringify(cCheck?.steps).toLowerCase().includes("loan"), JSON.stringify(cCheck?.steps)?.slice(0, 200));
 const cLeave = await call('C', 'PUT', '/user/leave-house');
-check('C cannot leave with the loan open', !cLeave.ok && /loan/i.test(cLeave.message ?? ''), cLeave.message);
+check('C leaves the house with a loan open: allowed', cLeave.ok, cLeave.message);
+check('the loan is still there for both', (await find('A', L))?.leftCents === 50000 && (await find('C', L))?.leftCents === 50000);
+const afterLeave = await call('C', 'POST', `/loans/${L}/payments`, { amount: 10 });
+check('C can still pay it back after leaving', afterLeave.ok && afterLeave.data?.leftCents === 49000, afterLeave.message);
+check('A can still change it', (await call('A', 'PUT', `/loans/${L}`, { notes: 'Rent' })).ok);
+check('…but A cannot start a new loan with C (not housemates now)', refused(await call('A', 'POST', '/loans/add', { person: id('C'), amount: 5 })));
 
-/* ------------------------------ forget the rest ------------------------------ */
-check('C cannot forget the rest (only the lender)', !(await call('C', 'PUT', `/loans/${L}/forgive`)).ok);
-const fg = await call('A', 'PUT', `/loans/${L}/forgive`);
-check('A lets the rest go: forgiven, nothing left', fg.ok && fg.data?.status === 'forgiven' && fg.data?.leftCents === 0 && fg.data?.forgivenCents === 70000, fg.message);
-check('a forgiven loan takes no more paybacks', !(await call('C', 'POST', `/loans/${L}/paybacks`, { amount: 1 })).ok);
-check("it still shows (closed) on C's list", (await borrowed('C')).find((l) => l._id === L)?.status === 'forgiven');
-const cSettle2 = (await call('C', 'GET', '/user/leave-check')).data?.steps?.find((s) => s.key === 'settle');
-check("C's checklist: loans sorted", cSettle2?.done === true, JSON.stringify(cSettle2));
-await untouched('after forgiving');
+/* ------------------------------ deleting a loan ------------------------------ */
+const tmp = (await call('A', 'POST', '/loans/add', { person: id('D'), amount: 15 })).data;
+const del = await call('A', 'DELETE', `/loans/${tmp?._id}`);
+check('A deletes a loan A added: gone for both', del.ok && !(await find('D', tmp?._id)) && !(await db.collection('loans').findOne({ _id: new ObjectId(tmp?._id) })));
 
-/* ------------------------------ paid back in full ------------------------------ */
-const l2 = (await call('A', 'POST', '/loans/add', { borrower: id('C'), amount: 50 })).data;
-await call('C', 'PUT', `/loans/${l2?._id}/confirm`);
-const p3 = await call('C', 'POST', `/loans/${l2?._id}/paybacks`, { amount: 50 });
-const full = await call('A', 'PUT', `/loans/${l2?._id}/paybacks/${p3.data?.paybacks?.[0]?._id}/accept`);
-check('paid back in full: repaid', full.ok && full.data?.status === 'repaid' && full.data?.leftCents === 0, full.message);
-
-/* ------------------------------ cancelling, and leaving with one unconfirmed ------------------------------ */
-const l3 = (await call('A', 'POST', '/loans/add', { borrower: id('C'), amount: 20 })).data;
-const del = await call('A', 'DELETE', `/loans/${l3?._id}`);
-check('A cancels an unconfirmed loan: gone', del.ok && !(await db.collection('loans').findOne({ _id: new ObjectId(l3?._id) })));
-const l4 = (await call('A', 'POST', '/loans/add', { borrower: id('D'), amount: 20 })).data;
-const dLeave = await call('D', 'PUT', '/user/leave-house');
-check('D leaves with an unconfirmed loan: allowed, and the loan goes', dLeave.ok && !(await db.collection('loans').findOne({ _id: new ObjectId(l4?._id) })), dLeave.message);
+/* ------------------------------ app versions from before ------------------------------ */
+const old1 = await call('C', 'PUT', `/loans/${L}/confirm`);
+check('confirm (from before) is refused with a clear message', refused(old1) && /Update the app/.test(old1.message ?? ''), old1.message);
+const ol = (await call('D', 'POST', '/loans/add', { person: id('A'), amount: 60 })).data;
+const rec = await call('D', 'POST', `/loans/${ol?._id}/received`, { amount: 10 });
+check('"paid me back" (from before) adds a payment', rec.ok && rec.data?.leftCents === 5000, rec.message);
+const askOld = await call('A', 'POST', `/loans/${ol?._id}/paybacks`, { amount: 5 });
+check('"I paid back" (from before) adds a payment that counts', askOld.ok && askOld.data?.leftCents === 4500, askOld.message);
+const fg = await call('D', 'PUT', `/loans/${ol?._id}/forgive`);
+check('"Forget the rest" (from before): the total becomes what was paid, paid back', fg.ok && fg.data?.status === 'repaid' && fg.data?.amountCents === 1500, fg.message);
+const ol2 = (await call('D', 'POST', '/loans/add', { person: id('A'), amount: 7 })).data;
+const fg2 = await call('D', 'PUT', `/loans/${ol2?._id}/forgive`);
+check('"Forget the rest" with nothing paid: the loan goes', fg2.ok && !(await db.collection('loans').findOne({ _id: new ObjectId(ol2?._id) })), fg2.message);
+check('"Forget the rest" by the person who did not add it is refused', refused(await call('B', 'PUT', `/loans/${brw.data?._id}/forgive`)));
 await untouched('at the end');
+
+/* ------------------------------ deleting an account ------------------------------ */
+const dLent = (await call('D', 'POST', '/loans/add', { person: id('A'), amount: 70 })).data;
+await call('A', 'POST', `/loans/${dLent?._id}/payments`, { amount: 10 });
+const aLent = (await call('A', 'POST', '/loans/add', { person: id('D'), amount: 33 })).data;
+const dPat = (await call('D', 'POST', '/loans/add', { name: 'Pat', amount: 5 })).data;
+const gone = await call('D', 'POST', '/user/delete-account', {});
+check('D deletes their account (loans open)', gone.ok, gone.message);
+const aSees = await find('A', dLent?._id);
+check("A keeps the loan from D, with D's name only, and it's now A's to change", aSees?.outside === true && aSees?.other?.name === 'D Loan' && aSees?.other?._id === null && aSees?.mine === true && aSees?.leftCents === 6000, JSON.stringify(aSees)?.slice(0, 200));
+check('A can change it now', (await call('A', 'PUT', `/loans/${dLent?._id}`, { notes: 'From D' })).ok);
+const aSees2 = await find('A', aLent?._id);
+check("A's loan to D stays, with D's name", aSees2?.outside === true && aSees2?.other?.name === 'D Loan' && aSees2?.mine === true);
+check("D's loan with Pat (only D's) is gone", !(await db.collection('loans').findOne({ _id: new ObjectId(dPat?._id) })));
+const bKeeps = await find('B', brw.data?._id);
+check("B keeps the $40 D borrowed, now B's to change", bKeeps?.outside === true && bKeeps?.other?.name === 'D Loan' && bKeeps?.mine === true);
 
 /* ------------------------------ done ------------------------------ */
 await removeAll();
