@@ -27,6 +27,7 @@ import { UserAnalyticsModule } from './modules/user-analytics/user-analytics.mod
 import { UserIncomeAnalyticsService } from './modules/user-analytics/services/user-income-analytics.service';
 import { UserCostAnalyticsService } from './modules/user-analytics/services/user-cost-analytics.service';
 import { SettlementModule } from './modules/settlement/settlement.module';
+import { LoanModule } from './modules/loan/loan.module';
 import { GemeniModule } from './modules/gemeni/gemeni.module';
 import { GoalsModule } from './modules/goals/goals.module';
 import { SpendingPatternModule } from './modules/spending-pattern/spending-pattern.module';
@@ -56,6 +57,7 @@ import { SpendingPatternModule } from './modules/spending-pattern/spending-patte
 		IncomeModule,
 		UserAnalyticsModule,
 		SettlementModule,
+		LoanModule,
 		GemeniModule,
 		GoalsModule,
 		SpendingPatternModule,

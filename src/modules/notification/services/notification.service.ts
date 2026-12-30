@@ -356,6 +356,71 @@ export class NotificationService {
         this.fire([{ to, title: `${firstName(payer.name)} removed a ${money(cents)} payment`, body: 'They owe you that amount again.', data: { type: 'settlement' } }]);
     }
 
+    /* ------------------------------ loans ------------------------------ */
+    // Only the lender and the borrower ever hear about a loan. Neither changes the house balance.
+
+    loanAdded(lender: Actor, borrower: Id, cents: number) {
+        this.fire([{ to: borrower, title: `${firstName(lender.name)} says they lent you ${money(cents)}`, body: "Confirm it if that's right. It's kept apart from your balance.", data: { type: 'loan' } }]);
+    }
+
+    loanChanged(lender: Actor, borrower: Id, beforeCents: number, afterCents: number, wasDeclined: boolean) {
+        const what = beforeCents === afterCents ? money(afterCents) : `${money(afterCents)} (was ${money(beforeCents)})`;
+        this.fire([{ to: borrower, title: `${firstName(lender.name)} ${wasDeclined ? 'sent the loan again' : 'changed the loan'}: ${what}`, body: "Confirm it if that's right.", data: { type: 'loan' } }]);
+    }
+
+    loanCancelled(lender: Actor, borrower: Id, cents: number) {
+        this.fire([{ to: borrower, title: `${firstName(lender.name)} cancelled a ${money(cents)} loan`, body: 'You owe them nothing for it.', data: { type: 'loan' } }]);
+    }
+
+    loanConfirmed(borrower: Actor, lender: Id, cents: number) {
+        this.fire([{ to: lender, title: `${firstName(borrower.name)} confirmed your ${money(cents)} loan`, body: "You'll see it under Loans until it's paid back.", data: { type: 'loan' } }]);
+    }
+
+    loanDeclined(borrower: Actor, lender: Id, cents: number) {
+        this.fire([{ to: lender, title: `${firstName(borrower.name)} says the ${money(cents)} loan isn't right`, body: 'You can change it and send it again, or cancel it.', data: { type: 'loan' } }]);
+    }
+
+    loanPaybackSent(borrower: Actor, lender: Id, cents: number) {
+        this.fire([{ to: lender, title: `${firstName(borrower.name)} says they paid you back ${money(cents)}`, body: 'Accept it if you got the money.', data: { type: 'loan' } }]);
+    }
+
+    loanPaybackCancelled(borrower: Actor, lender: Id, cents: number) {
+        this.fire([{ to: lender, title: `${firstName(borrower.name)} cancelled a ${money(cents)} payback`, body: 'Nothing changed on the loan.', data: { type: 'loan' } }]);
+    }
+
+    loanPaybackAccepted(lender: Actor, borrower: Id, cents: number, leftCents: number) {
+        this.fire([{ to: borrower, title: `${firstName(lender.name)} accepted your ${money(cents)} payback`, body: leftCents > 0 ? `${money(leftCents)} left to pay back.` : 'The loan is paid back.', data: { type: 'loan' } }]);
+    }
+
+    loanPaybackRejected(lender: Actor, borrower: Id, cents: number) {
+        this.fire([{ to: borrower, title: `${firstName(lender.name)} didn't accept your ${money(cents)} payback`, body: 'You can cancel it and send it again.', data: { type: 'loan' } }]);
+    }
+
+    loanPaybackRecorded(lender: Actor, borrower: Id, cents: number, leftCents: number) {
+        this.fire([{ to: borrower, title: `${firstName(lender.name)} got ${money(cents)} back from you`, body: leftCents > 0 ? `${money(leftCents)} left to pay back.` : 'The loan is paid back.', data: { type: 'loan' } }]);
+    }
+
+    loanPaybackRemoved(lender: Actor, borrower: Id, cents: number) {
+        this.fire([{ to: borrower, title: `${firstName(lender.name)} removed a ${money(cents)} payback`, body: 'You owe that amount on the loan again.', data: { type: 'loan' } }]);
+    }
+
+    /** "$700.00 to Ava by tomorrow": the borrower, from 2 days before the pay-back-by date */
+    loanReminder(borrower: Id, lenderName: string, cents: number, dueDay: string, today: string) {
+        const days = Math.round((Date.parse(`${dueDay}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+        const when =
+            days <= 0
+                ? 'today'
+                : days === 1
+                  ? 'tomorrow'
+                  : new Date(`${dueDay}T12:00:00Z`).toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' });
+        const who = firstName(lenderName) || 'your housemate';
+        this.fire([{ to: borrower, title: `Pay ${who} back by ${when}`, body: `${money(cents)} is left on the loan from ${who}.`, data: { type: 'loan' } }]);
+    }
+
+    loanForgiven(lender: Actor, borrower: Id, cents: number) {
+        this.fire([{ to: borrower, title: `${firstName(lender.name)} let the rest of the loan go`, body: `You don't need to pay back the ${money(cents)} that was left.`, data: { type: 'loan' } }]);
+    }
+
     joinApproved(userId: Id, houseName: string, admin: Actor) {
         this.fire([{ to: userId, title: `You're in ${houseName}`, body: `${firstName(admin.name)} approved your request.`, data: { type: 'house' } }]);
     }
