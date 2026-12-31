@@ -11,6 +11,7 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -19,6 +20,7 @@ import {
 import { Type } from 'class-transformer';
 import { Types } from 'mongoose';
 import { IncomeSource, IncomeStatus, IncomeType } from './income.model';
+import { AsSent, IfSent } from '../../common/decorators/as-sent.decorator';
 
 class FileDto {
   @ApiProperty({ example: 'file_123' })
@@ -27,6 +29,7 @@ class FileDto {
   id: string;
 
   @ApiProperty({ example: 'payslip.pdf' })
+  @AsSent()
   @IsString({ message: 'File name must be a string' })
   @IsNotEmpty({ message: 'File name is required' })
   name: string;
@@ -52,6 +55,7 @@ export class AddIncomeDto {
   clientId?: string;
 
   @ApiProperty({ example: 'Woolworths Pay' })
+  @AsSent()
   @IsString({ message: 'Income name must be a string' })
   @IsNotEmpty({ message: 'Income name is required' })
   @MinLength(3, { message: 'Income name must be at least 3 characters long' })
@@ -59,9 +63,10 @@ export class AddIncomeDto {
   name: string;
 
   @ApiProperty({ example: 450.75 })
-  @IsNumber({}, { message: 'Amount must be a number' })
   @Min(0.01, { message: 'Amount must be greater than 0' })
+  @Max(1000000, { message: 'Amount must be at most $1,000,000' })
   @IsNotEmpty({ message: 'Amount is required' })
+  @IsNumber({}, { message: 'Amount must be a number' })
   amount: number;
 
   @ApiProperty({ example: '2025-12-23T00:00:00.000Z', required: false })
@@ -96,16 +101,18 @@ export class AddIncomeDto {
 
 export class EditIncomeDto {
   @ApiProperty({ example: 'Ikon', required: false })
+  @AsSent()
   @IsOptional()
-  @IsString()
-  @MinLength(3)
-  @MaxLength(30)
+  @IsString({ message: 'Income name must be a string' })
+  @MinLength(3, { message: 'Income name must be at least 3 characters long' })
+  @MaxLength(30, { message: 'Income name must be at most 30 characters long' })
   name?: string;
 
   @ApiProperty({ required: false, example: 1200 })
-  @IsOptional()
-  @IsNumber()
-  @Min(0.01)
+  @IfSent()
+  @Min(0.01, { message: 'Amount must be greater than 0' })
+  @Max(1000000, { message: 'Amount must be at most $1,000,000' })
+  @IsNumber({}, { message: 'Amount must be a number' })
   amount?: number;
 
   @ApiProperty({ example: '2023-10-01T00:00:00.000Z', required: false })
@@ -146,14 +153,18 @@ export class EditIncomeDto {
   })
   incomeType?: IncomeType;
 
+  // Same limits as adding one
   @ApiProperty({ required: false, example: ['salary', 'side-hustle'] })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
+  @IsArray({ message: 'tags must be an array' })
+  @ArrayMaxSize(20, { message: 'tags cannot exceed 20 items' })
+  @IsString({ each: true, message: 'Each tag must be a string' })
+  @MaxLength(24, { each: true, message: 'Each tag must be at most 24 chars' })
   tags?: string[];
 
   @ApiProperty({ required: false })
   @IsOptional()
-  @IsString()
+  @IsString({ message: 'Notes must be a string' })
+  @MaxLength(500, { message: 'Notes must be at most 500 characters long' })
   notes?: string;
 }

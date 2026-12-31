@@ -199,7 +199,28 @@ export async function prepareMemberExit({ balanceModel, billingModel, houseId, m
         { house, open: true, $or: [{ fromUser: member }, { toUser: member }] },
         { session },
     );
+
+    // Their money in this house has just become loans, so the costs and payments it came from are fixed
+    // for good: changing or deleting one would move money that's already in a loan. Marked here rather
+    // than worked out from who's in the house, so it stays fixed if they ever join again.
+    const lockedAt = new Date();
+    await balanceModel.db.collection('costs').updateMany(
+        { house, lockedAt: null, $or: [{ paidBy: member }, { sharedBy: member }] },
+        { $set: { lockedAt } },
+        { session },
+    );
+    await balanceModel.db.collection('settlements').updateMany(
+        { house, lockedAt: null, $or: [{ fromUser: member }, { toUser: member }] },
+        { $set: { lockedAt } },
+        { session },
+    );
     return news;
+}
+
+/** Fixed for good when someone on it left the house (see prepareMemberExit): amount, payer, split can't change */
+export function isExitLocked(doc: any): boolean {
+    const at = typeof doc?.get === 'function' ? doc.get('lockedAt', null, { strict: false }) : doc?.lockedAt;
+    return !!at;
 }
 
 /** Money owed becomes a private loan each; loans with other people split into a copy each */
@@ -268,4 +289,46 @@ export async function formerMembers(
 
 export function joinNames(names: string[]) {
     return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * Once, for houses from before costs were marked on leaving: a house cost or confirmed payment with
+ * someone on it who's no longer in that house gets the same lock prepareMemberExit adds today, so it stays
+ * fixed if they join again. Houses that are gone are left alone (nobody can open their costs).
+ * Recorded in `migrations` so it runs only once; safe to run again (it only fills in missing marks).
+ */
+export async function backfillExitLocks(connection: mongoose.Connection): Promise<{ costs: number; payments: number } | null> {
+    const db = connection.db;
+    const key = 'exit-locks-backfill';
+    if (await db.collection('migrations').findOne({ _id: key as any })) return null;
+
+    let costs = 0;
+    let payments = 0;
+    const lockedAt = new Date();
+    const houses = await db.collection('houses').find({}, { projection: { members: 1 } }).toArray();
+    for (const h of houses) {
+        const members = ((h.members ?? []) as Types.ObjectId[]).map(id => new mongoose.Types.ObjectId(String(id)));
+        // someone on it isn't a member now: the payer, or anyone it's split with
+        const c = await db.collection('costs').updateMany(
+            {
+                house: h._id,
+                lockedAt: null,
+                $or: [{ paidBy: { $nin: members } }, { sharedBy: { $elemMatch: { $nin: members } } }],
+            },
+            { $set: { lockedAt } },
+        );
+        costs += c.modifiedCount;
+        const p = await db.collection('settlements').updateMany(
+            {
+                house: h._id,
+                lockedAt: null,
+                open: { $ne: true },
+                $or: [{ fromUser: { $nin: members } }, { toUser: { $nin: members } }],
+            },
+            { $set: { lockedAt } },
+        );
+        payments += p.modifiedCount;
+    }
+    await db.collection('migrations').insertOne({ _id: key as any, ranAt: new Date(), costs, payments });
+    return { costs, payments };
 }

@@ -13,6 +13,7 @@ import { Billing } from 'src/modules/billing/billing.model';
 import { exitChecklist, ExitLoanNews, ExitStep, prepareMemberExit } from 'src/modules/house/services/house-exit.helper';
 import { NotificationService } from 'src/modules/notification/services/notification.service';
 import { COLLECTIONS, REFERENCE } from 'src/common/config/consts';
+import { inTransaction } from 'src/common/utils/transaction';
 
 @Injectable()
 export class UsersService {
@@ -105,90 +106,42 @@ async getProfile(user: IFullUser) {
 
 	// leave house
 	async leaveHouse(user: IUser, confirmBills = false) {
+		if (!user.house) throw new Error("Invalid request");
+		const me = new Types.ObjectId(String(user._id));
+		const houseId = new Types.ObjectId(String(user.house));
 
-		// Start a session
-		const session = await this.connection.startSession();
-		try {
-
-			// start transaction
-			session.startTransaction();
-
-			const [res] = await this.userModel.aggregate([
-				{
-					$match: {
-						_id: new Types.ObjectId(user._id),
-						house: new Types.ObjectId(user.house),
-					}
-				},
-				{
-					$lookup: {
-						from: COLLECTIONS.houses,
-						let: { houseId: '$house' },
-						pipeline: [
-							{
-								$match: {
-									$expr: {
-										$and: [
-											{ $eq: ['$_id', '$$houseId'] },
-										],
-									},
-								},
-							},
-						],
-						as: 'house',
-					},
-				},
-				{
-					$project: {
-						_id: 1,
-						house: { $arrayElemAt: ['$house', 0] },
-					},
-				},
-
-			])
-			if (!res) {
-				throw new Error("Invalid request");
+		// Checked and done in one transaction (run again if it clashes). Whether they're the admin is read
+		// here, not taken from the start of the request: if admin is being handed to them at this moment,
+		// one of the two waits for the other, so a house is never left with an admin who isn't in it.
+		const { news, houseName } = await inTransaction(this.connection, async (session) => {
+			const house = await this.houseModel.findOne({ _id: houseId, members: me }).session(session);
+			if (!house) throw new Error("Invalid request");
+			if (String(house.admin) === String(me)) {
+				throw new Error("You're the admin. Make someone else the admin before you leave.");
 			}
 
 			// same rules as being removed: bills sorted out first; money owed becomes loans; off running bill splits
 			const news = await prepareMemberExit({
 				balanceModel: this.balanceModel,
 				billingModel: this.billingModel,
-				houseId: user.house,
-				memberId: user._id,
+				houseId: houseId,
+				memberId: me,
 				name: null,
 				session,
 			});
 
-			// update user
-			await this.userModel.updateOne(
-				{ _id: new mongoose.Types.ObjectId(user._id) },
-				{
-					$set: { house: null }
-				},
-				{ session }
+			// out of the house, and no longer anyone's admin
+			await this.userModel.updateOne({ _id: me, house: houseId }, { $set: { house: null, role: 'user' } }, { session });
+			const out = await this.houseModel.updateOne(
+				{ _id: houseId, admin: { $ne: me } },
+				{ $pull: { members: me } },
+				{ session },
 			);
+			if (!out.matchedCount) throw new Error("You're the admin. Make someone else the admin before you leave.");
+			return { news, houseName: String(house.name ?? '') };
+		});
 
-			// update house
-			await this.houseModel.updateOne(
-				{ _id: new mongoose.Types.ObjectId(user.house) },
-				{
-					$pull: { members: new mongoose.Types.ObjectId(user._id) }
-				},
-				{ session }
-			);
-
-			// Commit the transaction
-			await session.commitTransaction();
-			session.endSession();
-
-			this.tellHousemates(news, user, String(res.house?.name ?? ''));
-		}
-		catch (error) {
-			// Rollback the transaction in case of error
-			await session.abortTransaction();
-			throw error;
-		}
+		this.tellHousemates(news, user, houseName);
 	}
 
 	/** After leaving (or deleting the account): tell housemates whose money or loans with them became loans */
@@ -214,7 +167,9 @@ async getProfile(user: IFullUser) {
 	async deleteAccount(user: IUser, appleAuthorizationCode?: string) {
 		const myId = new Types.ObjectId(String(user._id));
 		const me = await this.userModel.findById(myId).select('+appleId house deletedAt name').lean();
-		if (!me || me.deletedAt) throw new NotFoundException('Account not found');
+		if (!me) throw new NotFoundException('Account not found');
+		// Tapped twice (or the first answer got lost): it's already gone
+		if (me.deletedAt) return { deleted: true };
 
 		let deleteHouseId: Types.ObjectId | null = null;
 		let leaveHouseId: Types.ObjectId | null = null;
@@ -234,9 +189,17 @@ async getProfile(user: IFullUser) {
 		}
 
 		const model = (name: string) => this.connection.models[name];
-		const session = await this.connection.startSession();
-		try {
-			session.startTransaction();
+		// run again from the start if it clashes with another change at the same moment (a double tap)
+		const deletedNow = await inTransaction(this.connection, async (session) => {
+			exitNews = [];
+			// Claim the account first: a second delete running at the same moment clashes here and, run
+			// again, finds it already gone and does nothing (so nothing is done twice)
+			const claimed = await this.userModel.updateOne(
+				{ _id: myId, deletedAt: null },
+				{ $set: { deletedAt: new Date() } },
+				{ session, strict: false },
+			);
+			if (!claimed.modifiedCount) return false;
 
 			if (deleteHouseId) {
 				// Alone in the house: it goes, with everything filed under it (as when the admin leaves alone)
@@ -288,6 +251,8 @@ async getProfile(user: IFullUser) {
 			}
 			// Scan counts from the old daily limit (no model any more; the rows expire on their own within 90 days)
 			await this.connection.collection('aiusages').deleteMany({ user: myId }, { session });
+			// Spending pattern: their answers about past weeks and which costs were one-offs
+			await this.connection.collection('spending_pattern_notes').deleteMany({ user: myId }, { session });
 
 			// The account: a name only, signed out everywhere, never found again by email, Apple or Google
 			await this.userModel.updateOne(
@@ -309,14 +274,9 @@ async getProfile(user: IFullUser) {
 				},
 				{ session, strict: false },
 			);
-
-			await session.commitTransaction();
-		} catch (error) {
-			await session.abortTransaction();
-			throw error;
-		} finally {
-			session.endSession();
-		}
+			return true;
+		});
+		if (!deletedNow) return { deleted: true };
 
 		// Housemates whose money or loans with them became their own loans hear about it, as when someone leaves
 		if (leaveHouseId && exitNews.length) {

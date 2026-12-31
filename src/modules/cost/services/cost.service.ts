@@ -1,6 +1,6 @@
 import { pageLimit } from 'src/common/utils/page-limit';
 import { canChangeShared, NOT_YOURS_TO_CHANGE } from 'src/common/utils/can-change';
-import { formerMembers, joinNames } from 'src/modules/house/services/house-exit.helper';
+import { formerMembers, isExitLocked, joinNames } from 'src/modules/house/services/house-exit.helper';
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import * as moment from 'moment-timezone';
@@ -17,9 +17,8 @@ import { AnalyticsService } from 'src/modules/analytics/services/analytics.servi
 import { UserCostAnalyticsService } from 'src/modules/user-analytics/services/user-cost-analytics.service';
 import { NotificationService } from 'src/modules/notification/services/notification.service';
 import { inTransaction } from 'src/common/utils/transaction';
-
-// convert dollars to cents
-const toCents = (n: number) => Math.round(Number(n.toFixed(2)) * 100);
+import { toCents } from 'src/utils';
+import { pageNumber, pageSort, queryObjectId, queryText } from 'src/common/utils/query';
 
 type CursorPayload = {
     lastId: string;
@@ -71,6 +70,65 @@ const PAST_HOUSE_LOCKED =
     "This cost is from a house you've left, so its amount and who paid or shared can't change. You can still edit the name, category, date and notes.";
 
 const NEED_HOUSE = 'Join a house to share costs with others.';
+const ONLY_THEIR_OWN = 'A cost just for one person can only be added by them.';
+
+// What you can sort the list by -> the stored field
+const SORT_FIELDS = { date: 'date', amount: 'amountCents', name: 'name' };
+
+// The costs in your list: ones you paid for or share in (from any house, or personal), plus ones you added
+// for your current house even when you're not on them (so you can still fix a mistake you made adding it).
+// Those rows come back with includesMe: false and a paidBy that isn't you.
+const listScope = (user: IUser) => {
+    const me = new Types.ObjectId(user._id);
+    return {
+        $or: [
+            { paidBy: me },
+            { sharedBy: me },
+            ...(user.house ? [{ house: new Types.ObjectId(user.house), addedBy: me }] : []),
+        ],
+    };
+};
+
+// Your share of a cost in dollars, split exactly as balances split it (BalanceService splitEvenCents): every
+// one gets the same whole cents, and the cents left over go one each to the first people in sharedBy.
+// 0 when you're not on it.
+const userShareExpr = (userId: any) => {
+    const me = new Types.ObjectId(userId);
+    const people = { $ifNull: ['$sharedBy', []] };
+    const n = { $max: [1, { $size: people }] };
+    const at = { $indexOfArray: [people, me] };
+    return {
+        $cond: {
+            if: { $gte: [at, 0] },
+            then: {
+                $round: [
+                    {
+                        $divide: [
+                            {
+                                $add: [
+                                    { $floor: { $divide: ['$amountCents', n] } },
+                                    { $cond: [{ $lt: [at, { $mod: ['$amountCents', n] }] }, 1, 0] },
+                                ],
+                            },
+                            100,
+                        ],
+                    },
+                    2,
+                ],
+            },
+            else: 0,
+        },
+    };
+};
+
+// The same, for one cost already loaded
+const shareCents = (amountCents: number, sharedBy: any[], userId: any): number => {
+    const ids = sharedBy.map((u) => String(u?._id ?? u));
+    const at = ids.indexOf(String(userId));
+    if (at < 0 || !ids.length) return 0;
+    const base = Math.floor(amountCents / ids.length);
+    return base + (at < amountCents - base * ids.length ? 1 : 0);
+};
 
 @Injectable()
 export class CostService {
@@ -87,11 +145,15 @@ export class CostService {
 
     async getCosts(page: number, limit: number, filter: any, user: IUser) {
 
-        page = page || 1;
+        page = pageNumber(page);
         limit = pageLimit(limit);
         const skip = (page - 1) * limit;
 
-        let { paidBy, isOnlyUserCost, category, from, to, sortBy, sortOrder } = filter;
+        let { isOnlyUserCost, from, to, sortBy, sortOrder } = filter;
+        // a bad id or a filter that isn't plain text is turned down (400), not passed to the database
+        const paidBy = queryObjectId(filter.paidBy);
+        const category = queryText(filter.category);
+        const sort = pageSort(sortBy, sortOrder, SORT_FIELDS);
 
         // If from and to are provided, parse them; otherwise default to today
         if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
@@ -105,9 +167,7 @@ export class CostService {
         const searchCond: any[] = [];
 
         // Always restrict to THIS user's relevant costs
-        searchCond.push({
-            $or: [{ paidBy: new Types.ObjectId(user._id) }, { sharedBy: new Types.ObjectId(user._id) }],
-        });
+        searchCond.push(listScope(user));
 
         if (from) {
             searchCond.push({ date: { $gte: from } });
@@ -116,7 +176,7 @@ export class CostService {
             searchCond.push({ date: { $lte: to } });
         }
         if (paidBy) {
-            searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
+            searchCond.push({ paidBy });
         }
         if (isOnlyUserCost) {
             searchCond.push({ paidBy: new Types.ObjectId(user._id) });
@@ -136,18 +196,7 @@ export class CostService {
             matchStage,
             {
                 $addFields: {
-                    userShare: {
-                        $cond: {
-                            if: { $in: [new Types.ObjectId(user._id), "$sharedBy"] },
-                            then: {
-                                $round: [
-                                    { $divide: [{ $divide: ["$amountCents", 100] }, { $size: "$sharedBy" }] },
-                                    2
-                                ]
-                            },
-                            else: 0
-                        }
-                    }
+                    userShare: userShareExpr(user._id),
                 }
             },
             {
@@ -169,7 +218,7 @@ export class CostService {
             {
                 $facet: {
                     data: [
-                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+                        { $sort: sort },
                         { $skip: skip },
                         { $limit: limit },
                         ...PAYER_NAME_STAGES,
@@ -177,10 +226,8 @@ export class CostService {
                     total: [
                         { $count: "total" }
                     ],
+                    // totals across every cost that matches, not just this page
                     amounts: [
-                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
-                        { $skip: skip },
-                        { $limit: limit },
                         {
                             $group: {
                                 _id: null,
@@ -213,14 +260,15 @@ export class CostService {
         limit = pageLimit(limit);
       
         let {
-          paidBy,
           isOnlyUserCost,
-          category,
           from,
           to,
           sortBy = "date",
           sortOrder = -1,
         } = filter;
+        // a bad id or a filter that isn't plain text is turned down (400), not passed to the database
+        const paidBy = queryObjectId(filter.paidBy);
+        const category = queryText(filter.category);
       
         sortOrder = Number(sortOrder) === 1 ? 1 : -1;
       
@@ -246,17 +294,12 @@ export class CostService {
         const searchCond: any[] = [];
       
         // user related
-        searchCond.push({
-          $or: [
-            { paidBy: new Types.ObjectId(user._id) },
-            { sharedBy: new Types.ObjectId(user._id) },
-          ],
-        });
+        searchCond.push(listScope(user));
       
         if (from) searchCond.push({ date: { $gte: from } });
         if (to) searchCond.push({ date: { $lte: to } });
       
-        if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
+        if (paidBy) searchCond.push({ paidBy });
         if (isOnlyUserCost) searchCond.push({ paidBy: new Types.ObjectId(user._id) });
         if (category && category !== "all") searchCond.push({ category });
 
@@ -325,23 +368,7 @@ export class CostService {
           },
           {
             $addFields: {
-              userShare: {
-                $cond: {
-                  if: { $in: [new Types.ObjectId(user._id), "$sharedBy"] },
-                  then: {
-                    $round: [
-                      {
-                        $divide: [
-                          { $divide: ["$amountCents", 100] },
-                          { $size: "$sharedBy" },
-                        ],
-                      },
-                      2,
-                    ],
-                  },
-                  else: 0,
-                },
-              },
+              userShare: userShareExpr(user._id),
             },
           },
           {
@@ -368,6 +395,7 @@ export class CostService {
               updatedBy: 1,
               // from a house you've left: read-only, shown with that house's name
               house: 1,
+              _exitLocked: { $ne: [{ $ifNull: ["$lockedAt", null] }, null] },
               pastHouse: {
                 $and: [
                   { $ne: [{ $ifNull: ["$house", null] }, null] },
@@ -383,6 +411,8 @@ export class CostService {
               locked: {
                 $or: [
                   "$pastHouse",
+                  // someone on it left and their share became a loan (stays locked if they come back)
+                  { $and: [{ $ne: [{ $ifNull: ["$house", null] }, null] }, "$_exitLocked"] },
                   {
                     $and: [
                       { $ne: [{ $ifNull: ["$house", null] }, null] },
@@ -393,7 +423,7 @@ export class CostService {
               },
             },
           },
-          { $unset: "_people" },
+          { $unset: ["_people", "_exitLocked"] },
           { $sort: { [sortField]: sortOrder, _id: sortOrder } },
           { $limit: limit + 1 },
           ...PAYER_NAME_STAGES,
@@ -450,8 +480,9 @@ export class CostService {
             new Types.ObjectId(u._id).toString() === new Types.ObjectId(user._id).toString()
         );
         const amountDollars = +(cost.amountCents / 100).toFixed(2);
+        // split the same way balances split it, so the leftover cent shows on the right person
         const userShare = included
-            ? +((cost.amountCents / 100) / cost.sharedBy.length).toFixed(2)
+            ? +(shareCents(cost.amountCents, (cost.populated('sharedBy') ?? cost.sharedBy) as any[], user._id) / 100).toFixed(2)
             : 0;
 
         const pastHouse = isPastHouseCost(cost, user);
@@ -489,6 +520,9 @@ export class CostService {
                     // No house: every cost is your own
                     if (!personal || !paidBy.equals(me)) throw new Error(NEED_HOUSE);
                 } else {
+                    // A cost with only one person on it goes into that person's own spending, so only they
+                    // can add it (a housemate can't put a cost into someone else's private costs)
+                    if (personal && !paidBy.equals(me)) throw new Error(ONLY_THEIR_OWN);
                     const [res] = await this.houseModel.aggregate([
                         {
                             $match: {
@@ -567,12 +601,17 @@ export class CostService {
                 ? new Types.ObjectId(body.paidBy)
                 : (cost.paidBy as Types.ObjectId);
 
-            const targetSharedBy: Types.ObjectId[] = body.sharedBy
-                ? body.sharedBy.map(id => new Types.ObjectId(id))
-                : (cost.sharedBy as Types.ObjectId[]);
-
             const sameSet = (a: Types.ObjectId[], b: Types.ObjectId[]) =>
                 a.length === b.length && a.map(String).sort().join() === b.map(String).sort().join();
+
+            // The same people in a different order is no change: the order decides who takes a leftover cent,
+            // so keeping the stored order means re-saving the same split can never move a cent (on a locked
+            // cost that cent would be a debt nobody can settle)
+            const sentSharedBy = body.sharedBy?.map(id => new Types.ObjectId(id));
+            const targetSharedBy: Types.ObjectId[] =
+                sentSharedBy && !sameSet(sentSharedBy, cost.sharedBy as Types.ObjectId[])
+                    ? sentSharedBy
+                    : (cost.sharedBy as Types.ObjectId[]);
             const moneyChanged =
                 (body.amount !== undefined && toCents(body.amount) !== cost.amountCents) ||
                 !targetPaidBy.equals(cost.paidBy as Types.ObjectId) ||
@@ -608,6 +647,11 @@ export class CostService {
                         `${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this cost's amount and split can't change any more. You can still edit the name, category, date and notes.`,
                     );
                 }
+            } else if (moneyChanged && cost.house && isExitLocked(cost)) {
+                // someone on it left (their share became a loan) and has since come back: still fixed
+                throw new Error(
+                    "Someone on this cost left the house and what they owed became a loan, so its amount and split can't change any more. You can still edit the name, category, date and notes.",
+                );
             }
 
             // Sharing it with someone else makes it a house cost; down to one person makes it personal
@@ -617,6 +661,8 @@ export class CostService {
             } else if (!user.house) {
                 if (!nextPersonal || !targetPaidBy.equals(new Types.ObjectId(user._id))) throw new Error(NEED_HOUSE);
             } else {
+                // Down to one person makes it that person's own cost: only they can do that
+                if (nextPersonal && !targetPaidBy.equals(new Types.ObjectId(user._id))) throw new Error(ONLY_THEIR_OWN);
                 const [res] = await this.houseModel.aggregate([
                     {
                         $match: {
@@ -662,9 +708,8 @@ export class CostService {
                 updateDto.paidBy = new Types.ObjectId(updateDto.paidBy);
             }
             if (updateDto.sharedBy) {
-                updateDto.sharedBy = updateDto.sharedBy.map(
-                    (id: string) => new Types.ObjectId(id),
-                );
+                // the split worked out above (the stored order when it's the same people)
+                updateDto.sharedBy = targetSharedBy;
             }
             if (updateDto.amount != null) {
                 updateDto.amountCents = toCents(updateDto.amount);
@@ -749,6 +794,9 @@ export class CostService {
                 : [];
             if (gone.length) {
                 throw new Error(`${joinNames(gone)} ${gone.length === 1 ? 'has' : 'have'} left the house, so this cost can't be deleted any more.`);
+            }
+            if (existing.house && isExitLocked(existing)) {
+                throw new Error("Someone on this cost left the house and what they owed became a loan, so it can't be deleted any more.");
             }
 
             const deleted = await this.costModel.findOneAndDelete({ _id: existing._id }).session(session);

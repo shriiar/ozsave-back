@@ -1,4 +1,5 @@
 import { pageLimit } from 'src/common/utils/page-limit';
+import { pageNumber, pageSort, queryObjectId, queryText } from 'src/common/utils/query';
 import { canChangeShared, NOT_YOURS_TO_CHANGE } from 'src/common/utils/can-change';
 import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
@@ -6,6 +7,8 @@ import mongoose, { Model, Types } from 'mongoose';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { Cost } from 'src/modules/cost/cost.model';
 import * as moment from 'moment-timezone';
+import { firstBillDateFrom } from '../bill-schedule';
+import { inTransaction } from 'src/common/utils/transaction';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { Billing } from '../billing.model';
 import { BillingFrequency } from '../billing.interface';
@@ -37,6 +40,10 @@ const billScope = (user: IUser) => ({
 
 const NEED_HOUSE = 'Join a house to share bills with others.';
 
+// Furthest ahead a bill can start (or next charge), and end
+const LATEST_START = 'A bill can start at most a year from today.';
+const LATEST_END = 'A bill can end at most 10 years from today.';
+
 @Injectable()
 export class BillingService {
 
@@ -55,19 +62,22 @@ export class BillingService {
         filter: any,
         user: IUser,
     ) {
-        page = page || 1;
+        page = pageNumber(page);
         limit = pageLimit(limit);
         const skip = (page - 1) * limit;
 
         let {
-            frequency,
-            paidBy,
             isActive,
             from,
             to,
             sortBy,
             sortOrder,
         } = filter;
+        // a bad id or a filter that isn't plain text is turned down (400), not passed to the database
+        const paidBy = queryObjectId(filter.paidBy);
+        const frequency = queryText(filter.frequency);
+        // only these fields can be sorted on (anything else: newest first)
+        const sort = pageSort(sortBy, sortOrder, { nextRunAt: 'nextRunAt', startDate: 'startDate', amount: 'amountCents', name: 'name' });
 
         // Parse date range (on startDate) similar to costs
         if (from) {
@@ -108,7 +118,7 @@ export class BillingService {
         }
 
         if (paidBy) {
-            searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
+            searchCond.push({ paidBy });
         }
 
         if (typeof isActive === 'boolean' || isActive === 'true' || isActive === 'false') {
@@ -165,15 +175,13 @@ export class BillingService {
             {
                 $facet: {
                     data: [
-                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+                        { $sort: sort },
                         { $skip: skip },
                         { $limit: limit },
                     ],
                     total: [{ $count: 'total' }],
+                    // totals across every bill that matches, not just this page
                     amounts: [
-                        { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
-                        { $skip: skip },
-                        { $limit: limit },
                         {
                             $group: {
                                 _id: null,
@@ -211,14 +219,15 @@ export class BillingService {
         limit = pageLimit(limit);
 
         let {
-            frequency,
-            paidBy,
             isActive,
             from,
             to,
             sortBy = "nextRunAt",
             sortOrder = -1,
         } = filter;
+        // a bad id or a filter that isn't plain text is turned down (400), not passed to the database
+        const paidBy = queryObjectId(filter.paidBy);
+        const frequency = queryText(filter.frequency);
 
         sortOrder = Number(sortOrder) === 1 ? 1 : -1;
 
@@ -247,7 +256,7 @@ export class BillingService {
         searchCond.push(billScope(user));
 
         if (frequency) searchCond.push({ frequency });
-        if (paidBy) searchCond.push({ paidBy: new Types.ObjectId(paidBy) });
+        if (paidBy) searchCond.push({ paidBy });
         // if (isActive !== undefined) searchCond.push({ isActive });
 
         if (from) searchCond.push({ startDate: { $gte: from } });
@@ -609,10 +618,12 @@ export class BillingService {
     // }
 
     async addBilling(body: AddBillingDto, user: IUser) {
-        const session = await this.connection.startSession();
-
+        // One transaction, run again if it clashes (a double tap sending the same bill twice at once: the
+        // second run then finds the first one by its tag and returns it)
+        let fresh = false;
         try {
-            session.startTransaction();
+          const saved = await inTransaction(this.connection, async (session) => {
+            fresh = false;
 
             const currentUserId = new Types.ObjectId(user._id);
 
@@ -621,16 +632,19 @@ export class BillingService {
                 const seen = await this.billingModel
                     .findOne({ addedBy: currentUserId, clientId: body.clientId })
                     .session(session);
-                if (seen) {
-                    await session.commitTransaction();
-                    return seen;
-                }
+                if (seen) return seen;
             }
 
             // Left out = only you
             const paidById = body.paidBy ? new Types.ObjectId(body.paidBy) : currentUserId;
             const sharedByIds = body.sharedBy?.length ? body.sharedBy.map((id) => new Types.ObjectId(id)) : [paidById];
             const personal = isPersonal(paidById, sharedByIds);
+
+            // A bill just for one person is that person's own: only they can add it (a housemate can't put a
+            // bill into someone else's private spending, where they couldn't even see it to undo it)
+            if (personal && !paidById.equals(currentUserId)) {
+                throw new Error("A bill just for one person can only be added by them.");
+            }
 
             // 1) validate everyone is in this house (no house: it must be just yours)
             if (!user.house) {
@@ -667,6 +681,9 @@ export class BillingService {
             if (start.isBefore(today, 'day')) {
                 throw new Error('Start date cannot be in the past');
             }
+            if (start.isAfter(today.clone().add(1, 'year'), 'day')) {
+                throw new Error(LATEST_START);
+            }
 
             let end: moment.Moment | null = null;
             if (body.endDate) {
@@ -676,6 +693,9 @@ export class BillingService {
                 }
                 if (end.isBefore(start, 'day')) {
                     throw new Error('End date cannot be before start date');
+                }
+                if (end.isAfter(today.clone().add(10, 'years'), 'day')) {
+                    throw new Error(LATEST_END);
                 }
             }
 
@@ -729,7 +749,8 @@ export class BillingService {
             // - start > today  -> first charge at startDate
             const nextRunAtMoment = start.clone();
 
-            let isActive = true;
+            // "Set false to create it as paused": a paused bill isn't charged until it's started again
+            let isActive = body.isActive !== false;
             if (end && nextRunAtMoment.isAfter(end, 'day')) {
                 // edge defensive, should not happen if above checks are correct
                 isActive = false;
@@ -759,23 +780,26 @@ export class BillingService {
             });
 
             await billing.save({ session });
-
-            await session.commitTransaction();
-            this.notify.billAdded(user, billing as any);
+            fresh = true;
             return billing;
-        } catch (err) {
-            await session.abortTransaction();
+          });
+          if (fresh) this.notify.billAdded(user, saved as any);
+          return saved;
+        } catch (err: any) {
+            // the same tag saved by the other tap in the same instant: that one is this bill
+            if (err?.code === 11000 && body.clientId) {
+                const seen = await this.billingModel.findOne({ addedBy: new Types.ObjectId(user._id), clientId: body.clientId });
+                if (seen) return seen;
+            }
             throw err;
-        } finally {
-            session.endSession();
         }
     }
 
     async editBilling(billingId: string, body: EditBillingDto, user: IUser) {
-        const session = await this.connection.startSession();
-
-        try {
-            session.startTransaction();
+        // One transaction, run again from the start if it clashes (two people editing it at once, or the
+        // hourly charge running at that moment): everything below is worked out afresh each time
+        let before: any = null;
+        const saved = await inTransaction(this.connection, async (session) => {
 
             const currentUserId = new Types.ObjectId(user._id);
 
@@ -806,6 +830,10 @@ export class BillingService {
 
             // Sharing it with someone else makes it a house bill; down to one person makes it personal
             const nextPersonal = isPersonal(targetPaidBy, targetSharedBy);
+            // Down to one person makes it that person's own bill: only they can do that (see addBilling)
+            if (nextPersonal && !targetPaidBy.equals(currentUserId)) {
+                throw new Error("A bill just for one person can only be theirs. Ask them to change it, or keep someone else on it.");
+            }
             if (!user.house) {
                 if (!nextPersonal || !targetPaidBy.equals(currentUserId)) throw new Error(NEED_HOUSE);
             } else {
@@ -824,7 +852,7 @@ export class BillingService {
             }
             const nextHouse = nextPersonal ? null : new Types.ObjectId(user.house);
 
-            const before = {
+            before = {
                 _id: billing._id,
                 name: billing.name,
                 amountCents: billing.amountCents,
@@ -879,6 +907,9 @@ export class BillingService {
                 if (end.isSameOrBefore(today, 'day')) {
                     throw new Error('End date must be in the future');
                 }
+                if (end.isAfter(today.clone().add(10, 'years'), 'day')) {
+                    throw new Error(LATEST_END);
+                }
 
                 // also make sure endDate is not before original startDate
                 const start = moment.tz(billing.startDate, tz).startOf('day');
@@ -902,6 +933,9 @@ export class BillingService {
                 if (nextRun.isBefore(tomorrow, 'day')) {
                     throw new Error('nextRunAt must be tomorrow or a future date');
                 }
+                if (nextRun.isAfter(moment.tz(tz).startOf('day').add(1, 'year'), 'day')) {
+                    throw new Error(LATEST_START);
+                }
 
                 if (billing.endDate) {
                     const end = moment.tz(billing.endDate, tz).startOf('day');
@@ -913,6 +947,19 @@ export class BillingService {
                 updateDto.nextRunAt = nextRun.toDate();
             }
 
+            // 7b) started again after a pause: the charge dates it was paused for are skipped, not charged.
+            // Its next charge is the first one from today on (today included).
+            if (updateDto.isActive === true && !billing.isActive && !updateDto.nextRunAt && billing.nextRunAt) {
+                const tz = DEFAULT_TIMEZONE;
+                const today = moment.tz(tz).startOf('day');
+                const next = firstBillDateFrom(billing as any, billing.nextRunAt, today, tz);
+                const end = updateDto.endDate ?? billing.endDate;
+                if (end && next.isAfter(moment.tz(end, tz).startOf('day'), 'day')) {
+                    throw new Error('This bill has ended, so it can\'t be started again. Change its end date first.');
+                }
+                (updateDto as any).nextRunAt = next.toDate();
+            }
+
             // 8) apply updates
             Object.assign(billing, updateDto, {
                 house: nextHouse,
@@ -921,16 +968,10 @@ export class BillingService {
             });
 
             await billing.save({ session });
-            await session.commitTransaction();
-            this.notify.billEdited(user, before, billing as any);
-
             return billing;
-        } catch (err) {
-            await session.abortTransaction();
-            throw err;
-        } finally {
-            session.endSession();
-        }
+        });
+        this.notify.billEdited(user, before, saved as any);
+        return saved;
     }
 
     async deleteBilling(billingId: string, user: IUser) {

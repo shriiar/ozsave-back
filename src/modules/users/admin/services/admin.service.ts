@@ -10,6 +10,7 @@ import { IUser } from '../../user/users.interface';
 import { COLLECTIONS } from 'src/common/config/consts';
 import envConfig from 'src/common/config/envConfig';
 import { NotificationService } from 'src/modules/notification/services/notification.service';
+import { inTransaction } from 'src/common/utils/transaction';
 
 @Injectable()
 export class AdminService {
@@ -44,181 +45,80 @@ export class AdminService {
     }
 
     async removeUser(userId: string, user: IUser, confirmBills = false) {
+        // the admin can't remove themselves (that would leave the house with an admin who isn't a member);
+        // they hand admin over first, then leave
+        if (userId === user._id.toString()) {
+            throw new Error("Admin can not remove himself");
+        }
+        if (!Types.ObjectId.isValid(userId) || !user.house) throw new Error("Member not found");
+        const memberId = new mongoose.Types.ObjectId(userId);
+        const houseId = new mongoose.Types.ObjectId(String(user.house));
 
-        // Start a session
-        const session = await this.connection.startSession();
-        try {
-
-            // start transaction
-            session.startTransaction();
-
-            // the admin can't remove themselves (that would leave the house with an admin who isn't a member);
-            // they hand admin over first, then leave
-            if (userId === user._id.toString()) {
-                throw new Error("Admin can not remove himself");
-            }
-
-            const member = await this.userModel.findById(userId).session(session);
-
-            // check if user is already exist
-            if (!member) {
-                throw new Error("Member not found");
-            }
+        // One transaction, run again if it clashes (say a payment from them being accepted at that moment)
+        const { news, houseName, memberName } = await inTransaction(this.connection, async (session) => {
+            const member = await this.userModel.findById(memberId).session(session);
 
             // only someone in the admin's own house can be removed
-            if (!member.house || member.house.toString() !== user.house?.toString()) {
+            if (!member || !member.house || member.house.toString() !== houseId.toString()) {
                 throw new Error("Member not found");
             }
 
-            // check if house exists
-            const house = await this.houseModel.findById(user.house).session(session);
+            // check if house exists, and that the person doing this is still its admin
+            const house = await this.houseModel.findById(houseId).session(session);
             if (!house) {
                 throw new Error("House not found");
             }
-
-            const memberId = new mongoose.Types.ObjectId(userId);
+            if (String(house.admin) !== String(user._id)) throw new Error("Only the house admin can do this");
 
             // no running bill left without a payer; money owed becomes loans; then off every running bill's split
             const news = await prepareMemberExit({
                 balanceModel: this.balanceModel,
                 billingModel: this.billingModel,
-                houseId: user.house,
+                houseId,
                 memberId,
                 name: member.name,
                 session,
             });
 
-            // update user
-            await this.userModel.updateOne(
-                { _id: memberId },
-                {
-                    $set: {
-                        house: null,
-                        role: 'user', // default role
-                    }
-                },
-                { session }
-            );
+            await this.userModel.updateOne({ _id: memberId }, { $set: { house: null, role: 'user' } }, { session });
+            await this.houseModel.updateOne({ _id: houseId }, { $pull: { members: memberId } }, { session });
+            return { news, houseName: String(house.name ?? '').trim() || 'the house', memberName: String(member.name ?? '') };
+        });
 
-            // update house
-            await this.houseModel.updateOne(
-                { _id: new mongoose.Types.ObjectId(user.house) },
-                {
-                    $pull: { members: new mongoose.Types.ObjectId(userId) },
-                },
-                { session }
-            );
-
-            // Commit the transaction
-            await session.commitTransaction();
-            session.endSession();
-
-            // The person removed, and housemates whose money or loans with them became loans, hear about it
-            if (news.length) {
-                const houseName = String(house.name ?? '').trim() || 'the house';
-                this.notify.removedWithLoans(memberId, houseName, news);
-                this.notify.houseExitLoans(news, { _id: String(memberId), name: String(member.name ?? '') } as any, houseName, true);
-            }
-        }
-        catch (error) {
-            // Rollback the transaction in case of error
-            await session.abortTransaction();
-            throw error;
+        // The person removed, and housemates whose money or loans with them became loans, hear about it
+        if (news.length) {
+            this.notify.removedWithLoans(memberId, houseName, news);
+            this.notify.houseExitLoans(news, { _id: String(memberId), name: memberName } as any, houseName, true);
         }
     }
 
     // hand over control
     async handoverControl(userId: string, user: IUser) {
-
-        // Start a session
-        const session = await this.connection.startSession();
-        try {
-
-            // start transaction
-            session.startTransaction();
-
-            // admin can not handover control to himself
-            if (userId === user._id.toString()) {
-                throw new Error("Admin can not handover control to himself");
-            }
-
-            const [res] = await this.userModel.aggregate([
-                {
-                    $match: {
-                        _id: new mongoose.Types.ObjectId(userId),
-                        house: new mongoose.Types.ObjectId(user.house),
-                    },
-                },
-                {
-                    $lookup: {
-                        from: COLLECTIONS.houses,
-                        let: { houseId: '$house', userId: '$_id' },
-                        pipeline: [
-                            {
-                                $match: {
-                                    $expr: {
-                                        $and: [
-                                            { $eq: ['$_id', '$$houseId'] },
-                                            { $in: ['$$userId', '$members'] },
-                                        ],
-                                    },
-                                },
-                            },
-                        ],
-                        as: 'house',
-                    },
-                },
-                {
-                    $project: {
-                        _id: 0,
-                        house: { $arrayElemAt: ['$house', 0] },
-                    },
-                },
-            ]);
-            if (!res) {
-                throw new Error("Invalid request");
-            }
-
-            // update current admin
-            await this.userModel.updateOne(
-                { _id: new mongoose.Types.ObjectId(user._id) },
-                {
-                    $set: {
-                        role: 'user',
-                    }
-                },
-                { session }
-            );
-
-            // update user
-            await this.userModel.updateOne(
-                { _id: new mongoose.Types.ObjectId(userId) },
-                {
-                    $set: {
-                        role: 'admin',
-                    }
-                },
-                { session }
-            );
-
-            // update house
-            await this.houseModel.updateOne(
-                { _id: new mongoose.Types.ObjectId(user.house) },
-                {
-                    $set: { admin: new mongoose.Types.ObjectId(userId) },
-                },
-                { session }
-            );
-
-            // Commit the transaction
-            await session.commitTransaction();
-            session.endSession();
+        // admin can not handover control to himself
+        if (userId === user._id.toString()) {
+            throw new Error("Admin can not handover control to himself");
         }
-        catch (error) {
-            // Rollback the transaction in case of error
-            await session.abortTransaction();
-            throw error;
-        }
+        if (!Types.ObjectId.isValid(userId) || !user.house) throw new Error("Invalid request");
+
+        const me = new Types.ObjectId(String(user._id));
+        const them = new Types.ObjectId(userId);
+        const houseId = new Types.ObjectId(String(user.house));
+
+        // Everything is checked and changed inside one transaction (run again if it clashes), so it can't
+        // cross with the new admin leaving at the same moment: either they're still in the house and become
+        // its admin, or they've gone and nothing changes. (Before, both could happen, leaving a house whose
+        // admin wasn't in it and an "admin" with no house.)
+        await inTransaction(this.connection, async (session) => {
+            const house = await this.houseModel
+                .findOne({ _id: houseId, admin: me, members: { $all: [me, them] } })
+                .session(session);
+            if (!house) throw new Error("Invalid request");
+
+            const moved = await this.userModel.updateOne({ _id: them, house: houseId }, { $set: { role: 'admin' } }, { session });
+            if (!moved.matchedCount) throw new Error("Invalid request");
+            await this.userModel.updateOne({ _id: me }, { $set: { role: 'user' } }, { session });
+            await this.houseModel.updateOne({ _id: houseId, admin: me }, { $set: { admin: them } }, { session });
+        });
     }
 
     // drop collection
@@ -293,22 +193,18 @@ export class AdminService {
             );
         }
 
-        const session = await this.connection.startSession();
-        try {
-            session.startTransaction();
+        // One transaction, run again if it clashes. The house goes first, and only while they're still its
+        // only member: if a join request is approved at that same moment, one of the two waits for the
+        // other, so nobody is left pointing at a house that's gone.
+        await inTransaction(this.connection, async (session) => {
+            const gone = await this.houseModel.deleteOne({ _id: houseId, admin: me, members: [me] }, { session });
+            if (!gone.deletedCount) throw new Error("Someone just joined the house. Make someone else the admin first. Then you can leave.");
             for (const m of models) {
                 await m.deleteMany({ house: houseId }, { session });
             }
             // nobody can accept an invite to a house that's gone
             await this.userModel.updateMany({ houseInvitations: houseId }, { $pull: { houseInvitations: houseId } }, { session });
             await this.userModel.updateOne({ _id: me }, { $set: { house: null, role: 'user' } }, { session });
-            await this.houseModel.deleteOne({ _id: houseId }, { session });
-            await session.commitTransaction();
-        } catch (error) {
-            await session.abortTransaction();
-            throw error;
-        } finally {
-            session.endSession();
-        }
+        });
     }
 }

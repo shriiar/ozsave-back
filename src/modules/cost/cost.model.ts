@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import mongoose, { Document, Types } from 'mongoose';
 import { CostCategory } from './cost.interface';
+import { toCents } from 'src/utils';
 
 export type CostDocument = Cost & Document;
 
@@ -70,6 +71,11 @@ export class Cost {
     @Prop({ type: String, required: false })
     clientId?: string;
 
+    // Set when someone on this house cost left the house and what they owed became a loan: its amount,
+    // payer and split are fixed for good, even if they join again (see prepareMemberExit)
+    @Prop({ type: Date, required: false, default: undefined })
+    lockedAt?: Date;
+
     createdAt: Date;
     updatedAt: Date;
 }
@@ -83,8 +89,7 @@ CostSchema.virtual('amount')
         return Number((cents / 100).toFixed(2));
     })
     .set(function (this: any, value: number) {
-        const n = Number(value);
-        this.amountCents = Math.round(Number(n.toFixed(2)) * 100);
+        this.amountCents = toCents(Number(value));
     });
 
 // return dollars to clients while keeping amountCents if you want to debug

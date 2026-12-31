@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from "@nestjs/mongoose";
 import mongoose, { Document, Types } from "mongoose";
+import { toCents } from "src/utils";
 
 export type SettlementDocument = Settlement & Document;
 
@@ -61,6 +62,10 @@ export class Settlement {
   @Prop({ type: Boolean, default: undefined })
   open?: boolean;
 
+  /** set when one of the two left the house and what was owed became a loan: can't be deleted any more */
+  @Prop({ type: Date, default: undefined })
+  lockedAt?: Date;
+
   /** when the person being paid accepted or rejected it */
   @Prop({ type: Date, default: null })
   respondedAt?: Date | null;
@@ -78,8 +83,7 @@ SettlementSchema.virtual("amount")
     return Number((cents / 100).toFixed(2));
   })
   .set(function (this: any, value: number) {
-    const n = Number(value);
-    this.amountCents = Math.round(Number(n.toFixed(2)) * 100);
+    this.amountCents = toCents(Number(value));
   });
 
 SettlementSchema.set("toJSON", {

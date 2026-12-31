@@ -9,8 +9,10 @@
 // Everything is the person's own: their share of costs (as the Costs page shows "your share"),
 // income they added, bills they share in.
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import mongoose, { Model, Types } from 'mongoose';
+import { toCents } from 'src/utils';
+import { inTransaction } from 'src/common/utils/transaction';
 import * as moment from 'moment-timezone';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
@@ -24,7 +26,7 @@ import { addDays, dateToDayKey, dayKeyToDate, isDayKey, paydaysBetween, todayKey
 import { Billing } from 'src/modules/billing/billing.model';
 import { BillingFrequency } from 'src/modules/billing/billing.interface';
 
-const cents = (amount: number) => Math.round(Number(Number(amount).toFixed(2)) * 100);
+const cents = (amount: number) => toCents(Number(amount));
 const dollars = (c: number) => Number(((c ?? 0) / 100).toFixed(2));
 
 /** Unconfirmed paydays older than this aren't mentioned any more */
@@ -46,7 +48,26 @@ export class GoalsService {
         @InjectModel(Pay.name) private readonly payModel: Model<Pay>,
         @InjectModel(Billing.name) private readonly billingModel: Model<Billing>,
         private readonly patternService: SpendingPatternService,
+        @InjectConnection() private readonly connection: mongoose.Connection,
     ) {}
+
+    /**
+     * Adds to this person's goals take turns: each one writes to the person's row in goallocks first, so two
+     * adds at the same moment clash there and MongoDB runs one again (inTransaction), which then counts the
+     * goal the other one made. Without it, many adds at once could all count 9 and pass the limit of 10.
+     */
+    private async lockGoals(userId: Types.ObjectId, session: mongoose.ClientSession) {
+        await this.connection.collection('goallocks').updateOne({ _id: userId as any }, { $inc: { n: 1 } }, { session });
+    }
+
+    /** Make sure the person's row in goallocks is there (outside the transaction, so it's made only once) */
+    private async ensureGoalLock(userId: Types.ObjectId) {
+        try {
+            await this.connection.collection('goallocks').updateOne({ _id: userId as any }, { $setOnInsert: { n: 0 } }, { upsert: true });
+        } catch (err: any) {
+            if (err?.code !== 11000) throw err; // made by another add at the same moment: fine
+        }
+    }
 
     /* ---------- changing goals ---------- */
 
@@ -76,21 +97,35 @@ export class GoalsService {
         const repeat = await this.sameTag(body.clientId, user);
         if (repeat) return repeat;
         this.checkDeadline(body.deadline);
-        const count = await this.goalModel.countDocuments({ user: user._id, closedAt: null });
-        if (count >= MAX_GOALS) throw new BadRequestException(`You can have up to ${MAX_GOALS} goals`);
+        // More than the goal can't be set aside for it: closing it would pass on only the goal's amount
+        if (cents(body.saved ?? 0) > cents(body.target)) {
+            throw new BadRequestException("What you have now can't be more than the goal. Raise the goal or lower what you have.");
+        }
+        const me = new Types.ObjectId(String(user._id));
+        await this.ensureGoalLock(me);
         let goal;
         try {
-            goal = await this.goalModel.create({
-                user: user._id,
-                name: body.name.trim(),
-                targetCents: cents(body.target),
-                deadline: body.deadline,
-                confirmedCents: cents(body.saved ?? 0),
-                checkpoint: todayKey(),
-                checkpointAt: new Date(),
-                toldOn: todayKey(),
-                icon: body.icon ?? null,
-                ...(body.clientId ? { clientId: body.clientId } : {}),
+            // Count and add together, taking turns with any other add for this person (see lockGoals)
+            goal = await inTransaction(this.connection, async (session) => {
+                await this.lockGoals(me, session);
+                const count = await this.goalModel.countDocuments({ user: user._id, closedAt: null }).session(session);
+                if (count >= MAX_GOALS) throw new BadRequestException(`You can have up to ${MAX_GOALS} goals`);
+                const [made] = await this.goalModel.create(
+                    [{
+                        user: user._id,
+                        name: body.name.trim(),
+                        targetCents: cents(body.target),
+                        deadline: body.deadline,
+                        confirmedCents: cents(body.saved ?? 0),
+                        checkpoint: todayKey(),
+                        checkpointAt: new Date(),
+                        toldOn: todayKey(),
+                        icon: body.icon ?? null,
+                        ...(body.clientId ? { clientId: body.clientId } : {}),
+                    }],
+                    { session },
+                );
+                return made;
             });
         } catch (err: any) {
             // The same add arrived twice at the same moment: the other one made it
@@ -121,6 +156,9 @@ export class GoalsService {
         }
         if (body.name !== undefined) goal.name = body.name.trim();
         if (body.target !== undefined && cents(body.target) !== goal.targetCents) {
+            if (cents(body.target) < (goal.confirmedCents ?? 0)) {
+                throw new BadRequestException(`The goal can't be less than what you have now (${'$' + dollars(goal.confirmedCents ?? 0).toFixed(2)}). Lower what you have first.`);
+            }
             goal.targetCents = cents(body.target);
             goal.notYet = false; // a new amount: ask again once it's there
         }
@@ -137,6 +175,10 @@ export class GoalsService {
      */
     async setSaved(id: string, body: GoalAmountDto, user: IUser) {
         const goal = await this.mineOpen(id, user);
+        // More than the goal can't be set aside for it: closing it would pass on only the goal's amount
+        if (cents(body.amount) > goal.targetCents) {
+            throw new BadRequestException(`What you have now can't be more than the goal (${'$' + dollars(goal.targetCents).toFixed(2)}). Raise the goal first.`);
+        }
         goal.confirmedCents = cents(body.amount);
         goal.checkpoint = todayKey();
         goal.checkpointAt = new Date();

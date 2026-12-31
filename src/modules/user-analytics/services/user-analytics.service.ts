@@ -13,6 +13,7 @@ import { BillingFrequency } from 'src/modules/billing/billing.interface';
 import { Income, IncomeStatus } from 'src/modules/income/income.model';
 import { Pay } from 'src/modules/income/pay.model';
 import { addDays, dateToDayKey, dayKeyToDate, paydaysBetween, todayKey as payTodayKey } from 'src/modules/income/pay-schedule';
+import { EARLIEST_DAY, latestDay, realDay } from 'src/common/utils/day-check';
 
 /** Income not received yet, per day: still to come (day ahead) or not confirmed (day has passed) */
 type LiveIncome = Map<string, { toComeCents: number; notConfirmedCents: number }>;
@@ -143,7 +144,17 @@ export class UserAnalyticsService {
   ) {
     const tz = 'Australia/Melbourne';
 
-    const endDayKey = anchor ?? this.todayKey(tz);
+    // Only the periods the app offers, and a real day (YYYY-MM-DD) from 2000 to a year ahead: anything else
+    // is a plain 400 instead of a crash
+    if (!range) range = '7d';
+    if (!['7d', '14d', '30d'].includes(range as any)) throw new Error('Pick a period of 7d, 14d or 30d');
+    if (anchor !== undefined && anchor !== '') {
+      const day = typeof anchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(anchor) ? realDay(anchor) : null;
+      if (!day) throw new Error('The date must be a real day, like 2026-03-01');
+      if (day < EARLIEST_DAY || day > latestDay()) throw new Error('Pick a date between 1 Jan 2000 and a year from today');
+    }
+
+    const endDayKey = anchor || this.todayKey(tz);
 
     // ✅ calendar-aligned periods
     const { currentKeys, prevKeys } = this.getCalendarPeriodKeys(range, endDayKey, tz);

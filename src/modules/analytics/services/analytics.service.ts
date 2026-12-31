@@ -296,7 +296,7 @@ interface IncomeDeleteInput {
 
 type SevenDayPoint = { dayKey: string; amount: number }; // dollars
 type SevenDayResponse = {
-  house: string;
+  house: string | null; // null: not in a house
   from: string; // YYYY-MM-DD
   to: string;   // YYYY-MM-DD
   days: SevenDayPoint[];
@@ -602,13 +602,16 @@ export class AnalyticsService {
     }
 
     const dayKeys = this.buildSevenKeys(start);
-    const houseId = new Types.ObjectId(user.house);
+    // Not in a house: no house spending, so every day is 0 (new ObjectId(undefined) would make up a random house)
+    const houseId = user.house ? new Types.ObjectId(user.house) : null;
     const userKey = new Types.ObjectId(user._id).toString();
 
-    const docs = await this.analyticsModel
-      .find({ house: houseId, dayKey: { $in: dayKeys } })
-      .select({ dayKey: 1, costPaidBy: 1 })
-      .lean();
+    const docs = houseId
+      ? await this.analyticsModel
+        .find({ house: houseId, dayKey: { $in: dayKeys } })
+        .select({ dayKey: 1, costPaidBy: 1 })
+        .lean()
+      : [];
 
     const centsByDay = new Map<string, number>();
     for (const d of docs) {
@@ -628,7 +631,7 @@ export class AnalyticsService {
     );
 
     return {
-      house: houseId.toString(),
+      house: houseId ? houseId.toString() : null,
       from: dayKeys[0],
       to: dayKeys[6],
       days,

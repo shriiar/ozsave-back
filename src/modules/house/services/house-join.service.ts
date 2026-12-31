@@ -9,6 +9,7 @@ import { IFullUser } from 'src/modules/users/user/users.interface';
 import { House } from '../house.model';
 import { NotificationService } from 'src/modules/notification/services/notification.service';
 import { HouseJoinRequest, JOIN_REQUEST_STATUS } from '../house-join-request.model';
+import { inTransaction } from 'src/common/utils/transaction';
 
 // no 0/O, 1/I/L, so codes read and type cleanly
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -141,32 +142,41 @@ export class HouseJoinService {
         const house = await this.adminHouse(user);
         const req = await this.findOpenRequest(requestId, house._id);
 
-        const session = await this.connection.startSession();
+        // One transaction, run again if it clashes (a double tap on Approve, or them making their own
+        // house at the same moment). A second tap after they've joined this house just says it's done.
+        let alreadyIn = false;
         try {
-            session.startTransaction();
-            const joined = await this.userModel.updateOne(
-                { _id: req.user, $or: [{ house: null }, { house: { $exists: false } }] },
-                { $set: { house: house._id, houseInvitations: [] } },
-                { session },
-            );
-            if (joined.modifiedCount !== 1) {
-                throw new BadRequestException('This person has already joined a house');
-            }
-            await this.houseModel.updateOne(
-                { _id: house._id },
-                { $addToSet: { members: req.user }, $pull: { memberInvitations: req.user } },
-                { session },
-            );
-            // old email invites to other houses no longer apply
-            await this.houseModel.updateMany({ memberInvitations: req.user }, { $pull: { memberInvitations: req.user } }, { session });
-            await this.requestModel.deleteOne({ _id: req._id }, { session });
-            await session.commitTransaction();
+            alreadyIn = await inTransaction(this.connection, async (session) => {
+                const them = await this.userModel.findById(req.user).select({ house: 1 }).session(session).lean();
+                if (them?.house && String(them.house) === String(house._id)) return true;
+                const joined = await this.userModel.updateOne(
+                    { _id: req.user, $or: [{ house: null }, { house: { $exists: false } }] },
+                    // they join as an ordinary member: being admin somewhere else never carries over
+                    { $set: { house: house._id, houseInvitations: [], role: 'user' } },
+                    { session },
+                );
+                if (joined.modifiedCount !== 1) {
+                    throw new BadRequestException('This person has already joined a house');
+                }
+                const added = await this.houseModel.updateOne(
+                    { _id: house._id, admin: new Types.ObjectId(String(user._id)) },
+                    { $addToSet: { members: req.user }, $pull: { memberInvitations: req.user } },
+                    { session },
+                );
+                // the house was deleted (or handed over) at this same moment: they don't join
+                if (!added.matchedCount) throw new BadRequestException("This house isn't there any more.");
+                // old email invites to other houses no longer apply
+                await this.houseModel.updateMany({ memberInvitations: req.user }, { $pull: { memberInvitations: req.user } }, { session });
+                await this.requestModel.deleteOne({ _id: req._id }, { session });
+                return false;
+            });
         } catch (err) {
-            await session.abortTransaction();
             if (err instanceof BadRequestException) await this.requestModel.deleteOne({ _id: req._id });
             throw err;
-        } finally {
-            session.endSession();
+        }
+        if (alreadyIn) {
+            await this.requestModel.deleteOne({ _id: req._id });
+            return { approved: true };
         }
         this.notify.joinApproved(req.user, house.name, user);
         return { approved: true };

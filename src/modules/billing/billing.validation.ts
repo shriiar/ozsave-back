@@ -20,6 +20,7 @@ import { Type } from 'class-transformer';
 import { Types } from 'mongoose';
 import { CostCategory } from '../cost/cost.interface';
 import { StrictBoolean } from '../../common/decorators/strict-boolean.decorator';
+import { AsSent, IfSent } from '../../common/decorators/as-sent.decorator';
 
 // Keep enum consistent with your Billing schema
 export enum BillingFrequency {
@@ -35,6 +36,7 @@ class BillingFileDto {
     id: string;
 
     @ApiProperty({ example: 'receipt.jpg' })
+    @AsSent()
     @IsString({ message: 'File name must be a string' })
     @IsNotEmpty({ message: 'File name is required' })
     name: string;
@@ -54,6 +56,7 @@ class BillingFileDto {
  */
 export class AddBillingDto {
     @ApiProperty({ example: 'iCloud Storage' })
+    @AsSent()
     @IsString({ message: 'Billing name must be a string' })
     @IsNotEmpty({ message: 'Billing name is required' })
     @MinLength(3, { message: 'Billing name must be at least 3 characters long' })
@@ -61,10 +64,10 @@ export class AddBillingDto {
     name: string;
 
     @ApiProperty({ example: 2.99 })
-    @IsNumber({}, { message: 'Amount must be a number' })
     @Min(0.01, { message: 'Amount must be greater than 0' })
     @Max(1000000, { message: 'Amount must be at most $1,000,000' })
     @IsNotEmpty({ message: 'Amount is required' })
+    @IsNumber({}, { message: 'Amount must be a number' })
     amount: number;
 
     @IsEnum(CostCategory)
@@ -113,7 +116,7 @@ export class AddBillingDto {
     })
     @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
-    @ArrayUnique({ message: 'Each person can be on the split only once' })
+    @ArrayUnique((id: any) => String(id).toLowerCase(), { message: 'Each person can be on the split only once' })
     @ArrayMinSize(1, {
         message: 'At least one user must be included in sharedBy',
     })
@@ -135,6 +138,7 @@ export class AddBillingDto {
         required: false,
     })
     @IsOptional()
+    @MaxLength(500, { message: 'Notes must be at most 500 characters long' })
     @IsString({ message: 'Notes must be a string' })
     notes?: string;
 
@@ -163,6 +167,7 @@ export class AddBillingDto {
  */
 export class EditBillingDto {
     @ApiProperty({ example: 'Netflix 4K', required: false })
+    @AsSent()
     @IsOptional()
     @IsString({ message: 'Billing name must be a string' })
     @MinLength(3, { message: 'Billing name must be at least 3 characters long' })
@@ -170,14 +175,14 @@ export class EditBillingDto {
     name?: string;
 
     @ApiProperty({ example: 19.99, required: false })
-    @IsOptional()
-    @IsNumber({}, { message: 'Amount must be a number' })
+    @IfSent()
     @Min(0.01, { message: 'Amount must be greater than 0' })
     @Max(1000000, { message: 'Amount must be at most $1,000,000' })
+    @IsNumber({}, { message: 'Amount must be a number' })
     amount?: number;
 
     @IsEnum(CostCategory)
-    @IsOptional()
+    @IfSent()
     @ApiProperty({
         enum: CostCategory,
         example: CostCategory.groceries
@@ -216,7 +221,7 @@ export class EditBillingDto {
     })
     @IsOptional()
     @IsArray({ message: 'sharedBy must be an array' })
-    @ArrayUnique({ message: 'Each person can be on the split only once' })
+    @ArrayUnique((id: any) => String(id).toLowerCase(), { message: 'Each person can be on the split only once' })
     @ArrayMinSize(1, { message: 'At least one user must be included in sharedBy' })
     @IsMongoId({
         each: true,
@@ -238,6 +243,7 @@ export class EditBillingDto {
         required: false,
     })
     @IsOptional()
+    @MaxLength(500, { message: 'Notes must be at most 500 characters long' })
     @IsString({ message: 'Notes must be a string' })
     notes?: string;
 }

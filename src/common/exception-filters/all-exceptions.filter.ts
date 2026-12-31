@@ -248,7 +248,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
           // expose the detailed errors in errorInfo so frontend can see them
           if (res.errors) {
-            errorInfo = res.errors;
+            errorInfo = shortened(res.errors);
           }
         } else {
           message = exception.message || 'Request failed';
@@ -312,4 +312,21 @@ export class AllExceptionsFilter implements ExceptionFilter {
       );
     }
   }
+}
+
+/**
+ * The details of a turned-down request, with what was sent cut down to size: a 100 KB note that's too long
+ * doesn't need sending back in full, and nor do thousands of items.
+ */
+function shortened(v: unknown, depth = 0): unknown {
+  if (typeof v === 'string') return v.length > 200 ? v.slice(0, 200) + '…' : v;
+  if (depth > 6 || v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) {
+    const out = v.slice(0, 20).map((x) => shortened(x, depth + 1));
+    if (v.length > 20) out.push(`…and ${v.length - 20} more`);
+    return out;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = shortened(x, depth + 1);
+  return out;
 }

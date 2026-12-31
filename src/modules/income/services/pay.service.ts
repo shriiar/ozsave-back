@@ -18,11 +18,15 @@ import { Pay, PayDocument } from '../pay.model';
 import { AddPayDto, ConfirmIncomeDto, EditPayDto, MissedIncomeDto } from '../pay.validation';
 import { addDays, dateToDayKey, dayKeyToDate, isDayKey, nextPayday, paydaysBetween, PAY_TZ, todayKey } from '../pay-schedule';
 import { DateTime } from 'luxon';
+import { inTransaction } from 'src/common/utils/transaction';
+import { toCents } from 'src/utils';
 
-const cents = (amount: number) => Math.round(Number(Number(amount).toFixed(2)) * 100);
+const cents = (amount: number) => toCents(Number(amount)); // half a cent rounds up, same as costs
 const dollars = (c: number) => Number(((c ?? 0) / 100).toFixed(2));
 /** Upcoming paydays the Income tab shows */
 const UPCOMING_DAYS = 45;
+/** "It arrived" can be up to this many days before the day it was due (paid early), not earlier */
+const EARLY_ARRIVAL_DAYS = 60;
 /** Pushes go out from this hour (Australian time) on the payday */
 const NOTIFY_FROM_HOUR = 9;
 
@@ -84,16 +88,26 @@ export class PayService implements OnModuleInit {
       if (seen) return this.view(seen);
     }
     this.checkNextPayday(body.nextPayday);
-    const pay = await this.payModel.create({
-      user: new Types.ObjectId(user._id),
-      name: body.name.trim(),
-      amountCents: cents(body.amount),
-      frequency: body.frequency,
-      anchor: body.nextPayday,
-      generatedThrough: addDays(body.nextPayday, -1),
-      notes: body.notes?.trim() || null,
-      ...(body.clientId ? { clientId: body.clientId } : {}),
-    });
+    let pay;
+    try {
+      pay = await this.payModel.create({
+        user: new Types.ObjectId(user._id),
+        name: body.name.trim(),
+        amountCents: cents(body.amount),
+        frequency: body.frequency,
+        anchor: body.nextPayday,
+        generatedThrough: addDays(body.nextPayday, -1),
+        notes: body.notes?.trim() || null,
+        ...(body.clientId ? { clientId: body.clientId } : {}),
+      });
+    } catch (err: any) {
+      // The same pay arrived twice at the same moment: the other one set it up
+      if (err?.code === 11000 && body.clientId) {
+        const other = await this.payModel.findOne({ user: new Types.ObjectId(user._id), clientId: body.clientId }).lean();
+        if (other) return this.view(other);
+      }
+      throw err;
+    }
     // a payday of today shows up straight away
     await this.ensureUpToDate(user._id);
     return this.view((await this.payModel.findById(pay._id).lean())!);
@@ -146,20 +160,13 @@ export class PayService implements OnModuleInit {
   /** Remove the pay. Paydays already received stay as income; ones not confirmed go with it. */
   async deletePay(id: string, user: IUser) {
     const pay = await this.ownPay(id, user);
-    const session = await this.connection.startSession();
-    try {
-      session.startTransaction();
+    // run again from the start if it clashes with another change at the same moment
+    await inTransaction(this.connection, async (session) => {
       await this.incomeModel.deleteMany({ pay: pay._id, status: { $in: [IncomeStatus.pending, IncomeStatus.ignored] } }, { session });
       await this.incomeModel.updateMany({ pay: pay._id }, { $set: { pay: null } }, { session });
-      await pay.deleteOne({ session });
-      await session.commitTransaction();
-      return { deleted: true, id };
-    } catch (e) {
-      await session.abortTransaction();
-      throw e;
-    } finally {
-      session.endSession();
-    }
+      await this.payModel.deleteOne({ _id: pay._id }, { session });
+    });
+    return { deleted: true, id };
   }
 
   /* ------------------------- paydays coming due ------------------------- */
@@ -287,13 +294,13 @@ export class PayService implements OnModuleInit {
 
   /* --------------------------- arrived / didn't --------------------------- */
 
-  private async ownPending(id: string, user: IUser, session: mongoose.ClientSession) {
+  /** One of this person's incomes (from a payday or one-off money), whatever its status */
+  private async ownIncome(id: string, user: IUser, session: mongoose.ClientSession) {
     if (!Types.ObjectId.isValid(id)) throw new NotFoundException('Income not found');
     const inc = await this.incomeModel
       .findOne({ _id: new Types.ObjectId(id), addedBy: new Types.ObjectId(user._id) })
       .session(session);
     if (!inc) throw new NotFoundException('Income not found');
-    if (inc.status !== IncomeStatus.pending) throw new BadRequestException('This one is already sorted');
     return inc;
   }
 
@@ -303,12 +310,19 @@ export class PayService implements OnModuleInit {
       if (!isDayKey(body.date)) throw new BadRequestException('Date must be a real date');
       if (body.date > todayKey()) throw new BadRequestException('It can’t have arrived in the future');
     }
-    const session = await this.connection.startSession();
-    try {
-      session.startTransaction();
-      const inc = await this.ownPending(id, user, session);
+    // run again from the start if it clashes with another change at the same moment (a double tap)
+    return inTransaction(this.connection, async (session) => {
+      const inc = await this.ownIncome(id, user, session);
+      // Tapped twice (or the first answer got lost): it's already marked as received
+      if (inc.status === IncomeStatus.confirmed) return this.incomeView(inc.toObject());
+      if (inc.status !== IncomeStatus.pending) throw new BadRequestException('This one is already sorted');
       if (body.date == null && dateToDayKey(inc.date) > todayKey()) {
         throw new BadRequestException('This isn’t due yet. Pick the day it arrived.');
+      }
+      // paid early is fine, but not months before it was due (a typo)
+      const due = inc.payday ?? dateToDayKey(inc.date);
+      if (body.date != null && body.date < addDays(due, -EARLY_ARRIVAL_DAYS)) {
+        throw new BadRequestException(`The day it arrived can be up to ${EARLY_ARRIVAL_DAYS} days before it was due`);
       }
       if (body.amount != null) inc.amountCents = cents(body.amount);
       if (body.date != null) inc.date = dayKeyToDate(body.date);
@@ -321,34 +335,24 @@ export class PayService implements OnModuleInit {
         { userId: inc.addedBy, amountCents: inc.amountCents, date: inc.date, tags: inc.tags ?? [], source: inc.source },
         session,
       );
-      await session.commitTransaction();
       return this.incomeView(inc.toObject());
-    } catch (e) {
-      await session.abortTransaction();
-      throw e;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 
   /** Didn't get paid this time: it stops counting as expected */
   async missed(id: string, body: MissedIncomeDto, user: IUser) {
-    const session = await this.connection.startSession();
-    try {
-      session.startTransaction();
-      const inc = await this.ownPending(id, user, session);
+    // run again from the start if it clashes with another change at the same moment (a double tap)
+    return inTransaction(this.connection, async (session) => {
+      const inc = await this.ownIncome(id, user, session);
+      // Tapped twice (or the first answer got lost): it's already marked as not paid
+      if (inc.status === IncomeStatus.ignored) return this.incomeView(inc.toObject());
+      if (inc.status !== IncomeStatus.pending) throw new BadRequestException('This one is already sorted');
       if (body.notes !== undefined) inc.notes = body.notes?.trim() || null;
       inc.status = IncomeStatus.ignored;
       inc.updatedBy = new Types.ObjectId(user._id);
       await inc.save({ session });
-      await session.commitTransaction();
       return this.incomeView(inc.toObject());
-    } catch (e) {
-      await session.abortTransaction();
-      throw e;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 
   /* ----------------------------- moving over ----------------------------- */

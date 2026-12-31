@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, MaxLength, Min, MinLength } from 'class-validator';
+import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { PayFrequency } from './pay.model';
+import { AsSent, IfSent } from '../../common/decorators/as-sent.decorator';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -15,14 +16,16 @@ export class AddPayDto {
   clientId?: string;
 
   @ApiProperty({ example: 'Woolworths' })
+  @AsSent()
   @IsString() @IsNotEmpty({ message: 'Give the pay a name' })
   @MinLength(3, { message: 'The name needs at least 3 letters' })
   @MaxLength(30, { message: 'The name can be up to 30 letters' })
   name: string;
 
   @ApiProperty({ example: 1800 })
-  @IsNumber({}, { message: 'Amount must be a number' })
   @Min(0.01, { message: 'Amount must be more than 0' })
+  @Max(1000000, { message: 'Amount must be at most $1,000,000' })
+  @IsNumber({}, { message: 'Amount must be a number' })
   amount: number;
 
   @ApiProperty({ enum: PayFrequency, example: PayFrequency.fortnightly })
@@ -40,13 +43,17 @@ export class AddPayDto {
 
 export class EditPayDto {
   @ApiProperty({ required: false })
+  @AsSent()
   @IsOptional() @IsString()
   @MinLength(3, { message: 'The name needs at least 3 letters' })
   @MaxLength(30, { message: 'The name can be up to 30 letters' })
   name?: string;
 
   @ApiProperty({ required: false, description: 'Changes the paydays still ahead only' })
-  @IsOptional() @IsNumber({}, { message: 'Amount must be a number' }) @Min(0.01, { message: 'Amount must be more than 0' })
+  @IfSent()
+  @Min(0.01, { message: 'Amount must be more than 0' })
+  @Max(1000000, { message: 'Amount must be at most $1,000,000' })
+  @IsNumber({}, { message: 'Amount must be a number' })
   amount?: number;
 
   @ApiProperty({ required: false, enum: PayFrequency })
@@ -65,7 +72,10 @@ export class EditPayDto {
 /** "It arrived": optionally a different amount or day, and a note */
 export class ConfirmIncomeDto {
   @ApiProperty({ required: false, example: 1640 })
-  @IsOptional() @IsNumber({}, { message: 'Amount must be a number' }) @Min(0.01, { message: 'Amount must be more than 0' })
+  @IfSent()
+  @Min(0.01, { message: 'Amount must be more than 0' })
+  @Max(1000000, { message: 'Amount must be at most $1,000,000' })
+  @IsNumber({}, { message: 'Amount must be a number' })
   amount?: number;
 
   @ApiProperty({ required: false, example: '2026-12-19' })

@@ -27,7 +27,7 @@ const toId = (v: IdLike) => new Types.ObjectId(v);
 const isSameId = (a: IdLike, b: IdLike) => toId(a).toString() === toId(b).toString();
 
 /** Equal split with fair remainder distribution */
-function splitEvenCents(totalCents: number, n: number): number[] {
+export function splitEvenCents(totalCents: number, n: number): number[] {
   if (n <= 0) return [];
   const base = Math.floor(totalCents / n);
   let rem = totalCents - base * n;
@@ -160,7 +160,18 @@ export class BalanceService {
     if (ops.length) await this.balanceModel.bulkWrite(ops, { session });
   }
 
+  /**
+   * "Who owes whom" is real pairs: each row is what one person owes another from what they actually shared
+   * (setBalance already nets the two directions of a pair). Debts are no longer shortened across people
+   * (Teen owes Mum, Mum owes Dad no longer becomes Teen owes Dad), because a payment Teen sent Mum could
+   * then never be accepted. Kept so callers still take the house lock at the same point.
+   */
   async compactHouseBalances(houseId: IdLike, session?: ClientSession) {
+    await this.lockHouse(toId(houseId), session);
+  }
+
+  /** The old shortening, no longer used (see compactHouseBalances) */
+  private async shortenHouseBalances(houseId: IdLike, session?: ClientSession) {
     const house = toId(houseId);
     await this.lockHouse(house, session);
 
@@ -195,7 +206,8 @@ export class BalanceService {
       .lean<Pick<LeanBalance, 'from' | 'to' | 'amountCents'>[]>()
       .session(session ?? null);
 
-    const centsSettlements = this.computeMinimalSettlements(rows);
+    // real pairs, as stored (see compactHouseBalances)
+    const centsSettlements = rows.filter(r => r.amountCents > 0);
 
     // return to the client in dollars with 2dp
     return centsSettlements.map(s => ({

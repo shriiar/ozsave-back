@@ -9,9 +9,10 @@ export function toCents(amount: number): number {
       throw new Error('Invalid amount');
     }
   
-    // Round to 2 decimals first, then convert to cents.
-    const rounded = Number(amount.toFixed(2));
-    return Math.round(rounded * 100);
+    // Half a cent rounds up: 1.005 is 101 cents, 2.675 is 268. (amount * 100 can come out a hair under,
+    // e.g. 1.005 * 100 = 100.49999999999999; toPrecision(15) tidies that before rounding.)
+    const cents = Math.round(Number((Math.abs(amount) * 100).toPrecision(15)));
+    return amount < 0 ? -cents : cents;
   }
   
   /**

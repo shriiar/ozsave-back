@@ -1,14 +1,15 @@
 import { ApiProperty } from "@nestjs/swagger";
-import { IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, Min } from "class-validator";
+import { IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min } from "class-validator";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export class AddSettlementDto {
 
     @ApiProperty({ example: 2.5 })
-    @IsNumber({}, { message: 'Amount must be a number' })
-    @Min(0.01, { message: 'Amount must be greater than 0' })
+    // (checks run bottom to top: there, a number, then its size, so "abc" says "Amount must be a number")
     @Max(1000000, { message: 'Amount must be at most $1,000,000' })
+    @Min(0.01, { message: 'Amount must be greater than 0' })
+    @IsNumber({}, { message: 'Amount must be a number' })
     @IsNotEmpty({ message: 'Amount is required' })
     amount: number;
 
@@ -19,6 +20,7 @@ export class AddSettlementDto {
 
     @ApiProperty({ example: 'Shared kitchen essentials', required: false })
     @IsOptional()
+    @MaxLength(500, { message: 'Notes must be at most 500 characters long' })
     @IsString({ message: 'Notes must be a string' })
     notes?: string;
 
@@ -31,14 +33,15 @@ export class AddSettlementDto {
 export class EditSettlementDto {
 
     @ApiProperty({ example: 2.5 })
-    @IsNumber({}, { message: 'Amount must be a number' })
-    @Min(0.01, { message: 'Amount must be greater than 0' })
-    @Max(1000000, { message: 'Amount must be at most $1,000,000' })
     @IsOptional()
+    @Max(1000000, { message: 'Amount must be at most $1,000,000' })
+    @Min(0.01, { message: 'Amount must be greater than 0' })
+    @IsNumber({}, { message: 'Amount must be a number' })
     amount?: number;
 
     @ApiProperty({ example: 'Shared kitchen essentials', required: false })
     @IsOptional()
+    @MaxLength(500, { message: 'Notes must be at most 500 characters long' })
     @IsString({ message: 'Notes must be a string' })
     notes?: string;
 
@@ -52,9 +55,10 @@ export class EditSettlementDto {
 export class ReceivedSettlementDto {
 
     @ApiProperty({ example: 40 })
-    @IsNumber({}, { message: 'Amount must be a number' })
-    @Min(0.01, { message: 'Amount must be greater than 0' })
+    // (checks run bottom to top: there, a number, then its size, so "abc" says "Amount must be a number")
     @Max(1000000, { message: 'Amount must be at most $1,000,000' })
+    @Min(0.01, { message: 'Amount must be greater than 0' })
+    @IsNumber({}, { message: 'Amount must be a number' })
     @IsNotEmpty({ message: 'Amount is required' })
     amount: number;
 
@@ -65,6 +69,7 @@ export class ReceivedSettlementDto {
 
     @ApiProperty({ example: 'Cash', required: false })
     @IsOptional()
+    @MaxLength(500, { message: 'Notes must be at most 500 characters long' })
     @IsString({ message: 'Notes must be a string' })
     notes?: string;
 

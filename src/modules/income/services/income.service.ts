@@ -7,12 +7,26 @@ import { House } from 'src/modules/house/house.model';
 import { AddIncomeDto, EditIncomeDto } from '../income.validation';
 import { IUser } from 'src/modules/users/user/users.interface';
 import { Income, IncomeSource, IncomeStatus, IncomeType } from '../income.model';
-import { dateToDayKey, todayKey } from '../pay-schedule';
+import { addDays, dateToDayKey, isDayKey, todayKey } from '../pay-schedule';
+import { inTransaction } from 'src/common/utils/transaction';
 import * as moment from 'moment-timezone';
 import { DEFAULT_TIMEZONE } from 'src/common/config/timezone.config';
 import { toCents } from 'src/utils';
 import { UserAnalyticsService } from 'src/modules/user-analytics/services/user-analytics.service';
 import { UserIncomeAnalyticsService } from 'src/modules/user-analytics/services/user-income-analytics.service';
+
+/** Ways the list can be sorted, and the stored field each one sorts on */
+const SORT_FIELDS = {
+  date: "date",
+  amount: "amountCents",
+  name: "name",
+} as const;
+
+const sortFieldOf = (sortBy: unknown) =>
+  Object.prototype.hasOwnProperty.call(SORT_FIELDS, String(sortBy)) ? SORT_FIELDS[String(sortBy) as keyof typeof SORT_FIELDS] : null;
+
+/** Income dated before this is surely a typo */
+const EARLIEST_DAY = '2000-01-01';
 
 type CursorPayload = {
   lastId: string;
@@ -41,12 +55,38 @@ export class IncomeService {
     return { status: { $ne: IncomeStatus.ignored } };
   }
 
+  /**
+   * A date typed in for an income: a real day on the calendar (2026-02-30 doesn't quietly become
+   * 2 March), from the year 2000 up to a year from today
+   */
+  private parseDate(raw: unknown): Date {
+    const text = String(raw ?? '').trim();
+    const d = new Date(text);
+    if (!isDayKey(text.slice(0, 10)) || !Number.isFinite(d.getTime())) {
+      throw new BadRequestException('Date must be a real date');
+    }
+    const day = dateToDayKey(d);
+    if (day < EARLIEST_DAY) throw new BadRequestException('Date can’t be before the year 2000');
+    if (day > addDays(todayKey(), 366)) throw new BadRequestException('Date must be within a year from today');
+    return d;
+  }
+
+  /** Money already received can't be dated after today (Australian time, same as paydays) */
+  private checkReceivedDate(d: Date) {
+    if (dateToDayKey(d) > todayKey()) throw new BadRequestException('Money you’ve received can’t be dated after today');
+  }
+
   async getIncomes(page: number, limit: number, filter: any, user: IUser) {
-    page = page || 1;
+    // page 1 or more (a whole number), and not so far out that the skip gets silly
+    page = Math.min(Math.max(1, Math.floor(Number(page)) || 1), 100000);
     limit = pageLimit(limit);
     const skip = (page - 1) * limit;
 
-    let { source, incomeType, from, to, sortBy, sortOrder } = filter;
+    let { source, incomeType, from, to } = filter;
+    // only the sorts the list offers; anything else gets the usual newest-first
+    const sortField = sortFieldOf(filter.sortBy);
+    const sortOrder: 1 | -1 = Number(filter.sortOrder) === 1 ? 1 : -1;
+    const sortStage: Record<string, 1 | -1> = sortField ? { [sortField]: sortOrder, _id: sortOrder } : { _id: -1 };
 
     // Parse dates in user timezone (same as costs)
     if (from) from = moment.tz(from, 'YYYY-MM-DD', DEFAULT_TIMEZONE).startOf('day').toDate();
@@ -95,16 +135,13 @@ export class IncomeService {
       {
         $facet: {
           data: [
-            { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
+            { $sort: sortStage },
             { $skip: skip },
             { $limit: limit },
           ],
           total: [{ $count: 'total' }],
           amounts: [
-            // if you want totals for the *returned page* like costs do:
-            { $sort: sortBy ? { [sortBy]: sortOrder } : { _id: -1 } },
-            { $skip: skip },
-            { $limit: limit },
+            // the total of everything that matches, not just this page (same as costs)
             {
               $group: {
                 _id: null,
@@ -144,14 +181,10 @@ export class IncomeService {
     let { source, incomeType, from, to, sortBy = "date", sortOrder = -1 } = filter;
   
     sortOrder = Number(sortOrder) === 1 ? 1 : -1;
+    // only the sorts the list offers (the cursor remembers this, so keep it one of them)
+    if (!sortFieldOf(sortBy)) sortBy = "date";
   
-    const sortFieldMap = {
-      date: "date",
-      amount: "amountCents",
-      name: "name",
-    } as const;
-  
-    const sortField = sortFieldMap[sortBy as keyof typeof sortFieldMap] ?? "date";
+    const sortField = sortFieldOf(sortBy)!;
   
     // Date parsing
     if (from) from = moment.tz(from, "YYYY-MM-DD", DEFAULT_TIMEZONE).startOf("day").toDate();
@@ -324,87 +357,80 @@ export class IncomeService {
 
   async addIncome(body: AddIncomeDto, user: IUser) {
     // No house needed: income belongs to the person
-    const session = await this.connection.startSession();
+
+    // cents calc (same style as costs)
+    const raw = Number(body.amount);
+    if (!Number.isFinite(raw)) {
+      throw new BadRequestException('Amount must be a valid number');
+    }
+    const amountCents = toCents(raw); // half a cent rounds up, same as costs
+
+    const date = body.date ? this.parseDate(body.date) : new Date();
+    // One-off money: dated today or before = received; dated ahead (or "expected" from older app
+    // versions) = still to come, confirmed later like a payday
+    const pending = body.source === IncomeSource.estimate || dateToDayKey(date) > todayKey();
+    const me = new Types.ObjectId(user._id);
 
     try {
-      session.startTransaction();
-
-      // cents calc (same style as costs)
-      const raw = Number(body.amount);
-      if (!Number.isFinite(raw)) {
-        throw new BadRequestException('Amount must be a valid number');
-      }
-      const amountCents = Math.round(Number(raw.toFixed(2)) * 100);
-
-      const date = body.date ? new Date(body.date) : new Date();
-      if (!Number.isFinite(date.getTime())) throw new BadRequestException('Date must be a valid date');
-      // One-off money: dated today or before = received; dated ahead (or "expected" from older app
-      // versions) = still to come, confirmed later like a payday
-      const pending = body.source === IncomeSource.estimate || dateToDayKey(date) > todayKey();
-
-      // Sent again (the first answer got lost, or "Try again"): you already added this one
-      if (body.clientId) {
-        const seen = await this.incomeModel
-          .findOne({ addedBy: new Types.ObjectId(user._id), clientId: body.clientId })
-          .session(session);
-        if (seen) {
-          await session.commitTransaction();
-          return seen;
+      // run again from the start if it clashes with another change at the same moment (a double tap)
+      return await inTransaction(this.connection, async (session) => {
+        // Sent again (the first answer got lost, or "Try again"): you already added this one
+        if (body.clientId) {
+          const seen = await this.incomeModel.findOne({ addedBy: me, clientId: body.clientId }).session(session);
+          if (seen) return seen;
         }
-      }
 
-      const income = new this.incomeModel({
-        name: body.name,
-        amountCents,
-        date,
-        source: IncomeSource.manual,
-        incomeType: body.incomeType ?? IncomeType.tfn,
-        tags: body.tags ?? [],
-        files: [],
-        notes: body.notes?.trim() || null,
-        status: pending ? IncomeStatus.pending : IncomeStatus.confirmed,
-        ...(body.clientId ? { clientId: body.clientId } : {}),
+        const income = new this.incomeModel({
+          name: body.name,
+          amountCents,
+          date,
+          source: IncomeSource.manual,
+          incomeType: body.incomeType ?? IncomeType.tfn,
+          tags: body.tags ?? [],
+          files: [],
+          notes: body.notes?.trim() || null,
+          status: pending ? IncomeStatus.pending : IncomeStatus.confirmed,
+          ...(body.clientId ? { clientId: body.clientId } : {}),
 
-        addedBy: new Types.ObjectId(user._id),
-        updatedBy: new Types.ObjectId(user._id),
-      });
+          addedBy: me,
+          updatedBy: me,
+        });
 
-      await income.save({ session });
+        await income.save({ session });
 
-      if (pending) {
-        await session.commitTransaction();
+        if (pending) return income;
+
+        // user analytics: income added
+        await this.userIncomeAnalyticsService.onIncomeAdd(
+          {
+            userId: income.addedBy,
+            amountCents: income.amountCents,
+            date: income.date,
+            tags: income.tags,
+            source: income.source,
+            incomeType: income.incomeType,
+          },
+          session,
+        );
+
         return income;
+      });
+    } catch (err: any) {
+      // The same add arrived twice at the same moment: the other one made it
+      if (err?.code === 11000 && body.clientId) {
+        const other = await this.incomeModel.findOne({ addedBy: me, clientId: body.clientId });
+        if (other) return other;
       }
-
-      // user analytics: income added
-      await this.userIncomeAnalyticsService.onIncomeAdd(
-        {
-          userId: income.addedBy,
-          amountCents: income.amountCents,
-          date: income.date,
-          tags: income.tags,
-          source: income.source,
-          incomeType: income.incomeType,
-        },
-        session,
-      );
-
-      await session.commitTransaction();
-      return income;
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      session.endSession();
+      throw err;
     }
   }
 
   async editIncome(incomeId: string, body: EditIncomeDto, user: IUser) {
-    const session = await this.connection.startSession();
+    if (!Types.ObjectId.isValid(incomeId)) throw new BadRequestException('Invalid request');
+    const newDate = body.date != null ? this.parseDate(body.date) : null;
 
-    try {
-      session.startTransaction();
-
+    // run again from the start if it clashes with another change at the same moment
+    return inTransaction(this.connection, async (session) => {
       const income = await this.incomeModel.findOne({
         _id: new Types.ObjectId(incomeId),
         addedBy: new Types.ObjectId(user._id), // HARD RULE: can only edit own income
@@ -418,11 +444,9 @@ export class IncomeService {
         const confirming = income.status === IncomeStatus.pending && body.source === IncomeSource.manual;
         if (body.name != null) income.name = body.name;
         if (body.amount != null) income.amountCents = toCents(body.amount);
-        if (body.date != null) {
-          const d = new Date(body.date);
-          if (!Number.isFinite(d.getTime())) throw new BadRequestException('Date must be a valid date');
-          income.date = d;
-        }
+        if (newDate) income.date = newDate;
+        // marked received here: then it can't be dated after today either
+        if (confirming) this.checkReceivedDate(income.date);
         if (body.notes !== undefined) income.notes = (body.notes as any)?.trim?.() || null;
         if (body.tags != null) income.tags = body.tags;
         income.updatedBy = new Types.ObjectId(user._id);
@@ -437,13 +461,17 @@ export class IncomeService {
             session,
           );
         }
-        await session.commitTransaction();
         return income;
       }
 
       // received income can't be turned back into "expected" from here
       delete (body as any).source;
       delete (body as any).status;
+      // ...nor dated after today, where it would still count as received
+      if (newDate) {
+        this.checkReceivedDate(newDate);
+        (body as any).date = newDate;
+      }
 
       // Mongoose fills in the schema default at hydration time even when the raw
       // stored doc predates a field entirely (both `incomeType` and `source` have
@@ -512,23 +540,16 @@ export class IncomeService {
         session,
       );
 
-      await session.commitTransaction();
       return income;
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 
 
   async deleteIncome(incomeId: string, user: IUser) {
-    const session = await this.connection.startSession();
+    if (!Types.ObjectId.isValid(incomeId)) throw new BadRequestException('Invalid request');
 
-    try {
-      session.startTransaction();
-
+    // run again from the start if it clashes with another change at the same moment
+    return inTransaction(this.connection, async (session) => {
       const income = await this.incomeModel.findOne({
         _id: new Types.ObjectId(incomeId),
         addedBy: new Types.ObjectId(user._id), // only owner can delete
@@ -560,7 +581,6 @@ export class IncomeService {
 
       if (income.status === IncomeStatus.pending || income.status === IncomeStatus.ignored) {
         // never counted, nothing to take back out
-        await session.commitTransaction();
         return { deleted: true, id: incomeId };
       }
 
@@ -577,15 +597,8 @@ export class IncomeService {
         session,
       );
 
-      await session.commitTransaction();
-
       return { deleted: true, id: incomeId };
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 
   encodeCursor(payload: CursorPayload) {
